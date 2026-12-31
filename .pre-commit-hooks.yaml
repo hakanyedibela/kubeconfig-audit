@@ -1,0 +1,7 @@
+# Lets other repositories run kubeconfig-audit via https://pre-commit.com
+- id: kubeconfig-audit
+  name: kubeconfig-audit
+  description: Offline security audit of kubeconfig files
+  entry: kubeconfig-audit
+  language: golang
+  files: (^|/)(kubeconfig[^/]*|\.kube/config|[^/]*\.kubeconfig)$

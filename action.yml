@@ -1,0 +1,44 @@
+name: kubeconfig-audit
+description: Offline security audit of kubeconfig files (no cluster access, no exec plugins run)
+branding:
+  icon: shield
+  color: blue
+inputs:
+  files:
+    description: Space-separated kubeconfig paths to audit
+    required: true
+  fail-on:
+    description: Fail if a finding is at least this severe (info, low, medium, high, critical, none)
+    default: high
+  format:
+    description: Output format (table, json, sarif)
+    default: table
+  output:
+    description: Write the report to this file instead of the log (e.g. results.sarif)
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+    - name: Build kubeconfig-audit from this action's source
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: go build -trimpath -o "$RUNNER_TEMP/kubeconfig-audit" ./cmd/kubeconfig-audit
+    - name: Audit
+      shell: bash
+      env:
+        # Inputs go through env vars, never interpolated into the script (prevents injection).
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+      run: |
+        read -r -a files <<< "$INPUT_FILES"
+        if [[ -n "$INPUT_OUTPUT" ]]; then
+          "$RUNNER_TEMP/kubeconfig-audit" --fail-on "$INPUT_FAIL_ON" --format "$INPUT_FORMAT" "${files[@]}" > "$INPUT_OUTPUT"
+        else
+          "$RUNNER_TEMP/kubeconfig-audit" --fail-on "$INPUT_FAIL_ON" --format "$INPUT_FORMAT" "${files[@]}"
+        fi
