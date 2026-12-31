@@ -34,12 +34,12 @@ A tool that reads your credentials has to be trustworthy itself:
 - **Fully offline.** No network access of any kind. It never contacts a cluster.
 - **Never executes anything.** `exec` credential plugins are reported, never run. Auditing a kubeconfig you
   received from someone else can't run their code.
-- **Never prints secrets.** Tokens, passwords, keys, certificate data, exec arguments and environment values
-  never appear in any output format or error message. Parse errors are reduced to a line number, because YAML
+- **Never prints secrets.** Tokens (inline or from a token file), passwords, proxy credentials, keys,
+  certificate data, exec arguments and environment values never appear in any output format or error message. Parse errors are reduced to a line number, because YAML
   libraries quote the offending value. Regression tests enforce this.
 - **Hostile input is bounded.** Files are capped at 10 MiB and must be regular files (no devices or FIFOs).
-  Referenced certificate files are read once each, and the total certificate data per kubeconfig is capped,
-  as is the number of entries. Control and Unicode format characters (e.g. right-to-left overrides) are
+  Referenced certificate and token files are read once each, token files are capped at 64 KiB, and both the
+  data read from disk and the data audited per kubeconfig are capped, as is the number of entries. Control and Unicode format characters (e.g. right-to-left overrides) are
   stripped from names in every output format, so a crafted name can't inject terminal escape sequences or
   disguise itself.
 - **Small supply chain.** One dependency (`go.yaml.in/yaml/v3`), static binaries, and release checksums
@@ -59,7 +59,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 | KCA006 | high     | `insecure-skip-tls-verify: true` |
 | KCA007 | high     | API server URL uses plain `http://` |
 | KCA008 | high     | Basic-auth password stored in the file |
-| KCA009 | high     | Bearer token is a JWT without `exp` (never expires, e.g. legacy service-account tokens) |
+| KCA009 | high     | Bearer token (inline or in a `tokenFile`) is a JWT without `exp` (never expires, e.g. legacy service-account tokens) |
 | KCA010 | medium   | Static bearer token stored in the file |
 | KCA011 | medium   | Client private key embedded (`client-key-data`) |
 | KCA012 | info     | `exec` plugin: shows which program kubectl would run |
@@ -67,12 +67,18 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 | KCA014 | medium   | Context references a cluster or user that doesn't exist |
 | KCA015 | low      | `current-context` doesn't exist |
 | KCA016 | medium   | File is readable or writable by group/others |
-| KCA017 | medium   | A certificate couldn't be read or parsed, so that entry wasn't audited |
-| KCA018 | low      | Server URL can't be parsed (a malformed `http://` URL still counts as KCA007) |
+| KCA017 | medium   | A referenced certificate or token file couldn't be read or parsed, so that entry wasn't audited |
+| KCA018 | low      | Server or `proxy-url` can't be used: unparseable, or a proxy scheme other than `http`, `https`, `socks5` (a malformed `http://` server URL still counts as KCA007) |
+| KCA019 | medium   | `tokenFile` is readable or writable by group/others |
+| KCA020 | high     | `proxy-url` contains a user name or password |
+| KCA021 | critical | `proxy-url` together with `insecure-skip-tls-verify`: the proxy operator can read and change all API traffic |
+| KCA022 | info     | `proxy-url` is set: shows which proxy sees your connections |
 
 Every finding comes with a remediation hint (shown in SARIF/GitHub code scanning). JWTs are only decoded to
-look for `exp`, never verified and never printed. Certificate paths in a kubeconfig are resolved like kubectl
-does (relative to the kubeconfig's directory, absolute paths anywhere).
+look for `exp`, never verified and never printed. Certificate and token file paths in a kubeconfig are resolved
+like kubectl does (relative to the kubeconfig's directory, absolute paths anywhere). A `tokenFile` itself is
+not a finding: unlike an inline token, it is the recommended way to reference a refreshed token. A plain
+`http://` proxy is not a finding either: kubectl tunnels TLS through it, so it can't read API traffic.
 
 > **Auditing a kubeconfig from someone else?** Use `--fail-on info`. At the CLI default (`high`), an `exec`
 > plugin (KCA012) passes, because on your own machine `aws eks get-token` and friends are normal. In a file

@@ -155,6 +155,82 @@ func TestCredentialRules(t *testing.T) {
 	}
 }
 
+func TestTokenFileRules(t *testing.T) {
+	noExp := jwt(t, map[string]any{"sub": "system:serviceaccount:x:y"})
+	withExp := jwt(t, map[string]any{"exp": now.Add(time.Hour).Unix()})
+	tests := []struct {
+		name string
+		u    kubeconfig.User
+		want []string
+	}{
+		{"jwt with exp", kubeconfig.User{TokenFile: "t", TokenFileData: []byte(withExp + "\n"), TokenFileMode: 0o600}, nil},
+		{"opaque token", kubeconfig.User{TokenFile: "t", TokenFileData: []byte("opaque"), TokenFileMode: 0o600}, nil},
+		// Token files usually end with a newline; it must not hide a missing exp.
+		{"jwt without exp", kubeconfig.User{TokenFile: "t", TokenFileData: []byte(noExp + "\n"), TokenFileMode: 0o600}, []string{"KCA009"}},
+		{"unreadable", kubeconfig.User{TokenFile: "t", TokenFileErr: fs.ErrNotExist}, []string{"KCA017"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertRules(t, Run([]*kubeconfig.Config{withUser(tt.u)}, opts()), tt.want...)
+		})
+	}
+}
+
+func TestTokenFilePermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permission bits only")
+	}
+	u := kubeconfig.User{TokenFile: "t", TokenFileData: []byte("opaque"), TokenFileMode: 0o640}
+	assertRules(t, Run([]*kubeconfig.Config{withUser(u)}, opts()), "KCA019")
+}
+
+func TestUnreadableTokenFileIsGeneric(t *testing.T) {
+	u := kubeconfig.User{TokenFile: "t", TokenFileErr: &fs.PathError{Op: "open", Path: "/etc/shadow", Err: fs.ErrPermission}}
+	got := Run([]*kubeconfig.Config{withUser(u)}, opts())
+	if len(got) != 1 || got[0].Severity != Medium || !strings.Contains(got[0].Message, "token file unreadable: permission denied") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestProxyRules(t *testing.T) {
+	tests := []struct {
+		name string
+		c    kubeconfig.Cluster
+		want []string
+	}{
+		{"no proxy", kubeconfig.Cluster{Server: "https://x"}, nil},
+		{"http proxy", kubeconfig.Cluster{Server: "https://x", ProxyURL: "http://proxy:3128"}, []string{"KCA022"}},
+		{"socks5 proxy", kubeconfig.Cluster{Server: "https://x", ProxyURL: "socks5://proxy:1080"}, []string{"KCA022"}},
+		{"credentials", kubeconfig.Cluster{Server: "https://x", ProxyURL: "http://user:pw@proxy:3128"}, []string{"KCA020", "KCA022"}},
+		{"username only", kubeconfig.Cluster{Server: "https://x", ProxyURL: "https://user@proxy"}, []string{"KCA020", "KCA022"}},
+		{"proxy and skip verify", kubeconfig.Cluster{Server: "https://x", ProxyURL: "http://proxy:3128", InsecureSkipTLSVerify: true},
+			[]string{"KCA021", "KCA006", "KCA022"}},
+		{"unsupported scheme", kubeconfig.Cluster{Server: "https://x", ProxyURL: "ftp://proxy"}, []string{"KCA018"}},
+		{"no scheme", kubeconfig.Cluster{Server: "https://x", ProxyURL: "proxy:3128"}, []string{"KCA018"}},
+		{"unparseable", kubeconfig.Cluster{Server: "https://x", ProxyURL: "http://a b%zz"}, []string{"KCA018"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertRules(t, Run([]*kubeconfig.Config{withCluster(tt.c)}, opts()), tt.want...)
+		})
+	}
+}
+
+func TestProxyFindingsNeverContainCredentials(t *testing.T) {
+	for _, proxy := range []string{
+		"http://proxyuser-value:proxypass-value@proxy:3128",
+		"proxyuser-value:proxypass-value@proxy:3128", // no scheme: url.Parse reads the user name as the scheme
+		"http://proxyuser-value:proxypass-value@a b%zz",
+	} {
+		for _, f := range Run([]*kubeconfig.Config{withCluster(kubeconfig.Cluster{Server: "https://x", ProxyURL: proxy})}, opts()) {
+			blob, _ := json.Marshal(f)
+			if strings.Contains(string(blob), "proxypass-value") || strings.Contains(string(blob), "proxyuser-value") {
+				t.Fatalf("finding %s leaks proxy credentials: %s", f.RuleID, blob)
+			}
+		}
+	}
+}
+
 func TestReferencesResolveAcrossFiles(t *testing.T) {
 	a := &kubeconfig.Config{
 		Path: "a", Mode: 0o600, CurrentContext: "ctx",
@@ -228,7 +304,8 @@ func TestFindingsNeverContainSecrets(t *testing.T) {
 
 func TestEveryRuleHasMetadata(t *testing.T) {
 	for _, id := range []string{"KCA001", "KCA002", "KCA003", "KCA004", "KCA005", "KCA006", "KCA007", "KCA008",
-		"KCA009", "KCA010", "KCA011", "KCA012", "KCA013", "KCA014", "KCA015", "KCA016", "KCA017", "KCA018"} {
+		"KCA009", "KCA010", "KCA011", "KCA012", "KCA013", "KCA014", "KCA015", "KCA016", "KCA017", "KCA018",
+		"KCA019", "KCA020", "KCA021", "KCA022"} {
 		r, ok := RuleByID(id)
 		if !ok || r.Title == "" || r.Remediation == "" {
 			t.Errorf("rule %s missing or incomplete: %+v", id, r)

@@ -14,8 +14,8 @@ kubeconfig-audit promises that it
 
 1. never makes network connections,
 2. never executes commands from a kubeconfig (exec plugins are reported, not run),
-3. never prints secret values (tokens, passwords, keys, certificate data, exec arguments or environment
-   values) in any output or error message,
+3. never prints secret values (tokens, token file contents, passwords, proxy credentials, keys, certificate
+   data, exec arguments or environment values) in any output or error message,
 4. cannot be made to exhaust memory or inject terminal escape sequences through a crafted file.
 
 Any way to break one of these is a vulnerability. So is a crafted kubeconfig that makes the tool report a

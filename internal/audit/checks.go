@@ -28,7 +28,38 @@ func checkCluster(file string, nc kubeconfig.NamedCluster, o Options) []Finding 
 	case strings.EqualFold(u.Scheme, "http"):
 		out = append(out, newFinding("KCA007", file, entry, "server %s uses plain HTTP", u.Host))
 	}
+	out = append(out, checkProxy(file, entry, c)...)
 	return append(out, checkCA(file, entry, c.CAPEM, c.CAErr, o)...)
+}
+
+// proxySchemes are the proxy-url schemes client-go accepts.
+var proxySchemes = map[string]bool{"http": true, "https": true, "socks5": true}
+
+// checkProxy audits proxy-url. Messages show only the scheme and host of a
+// valid URL: user info is a secret, and in a malformed URL even the parsed
+// "scheme" may be a user name ("user:pass@host" parses as scheme "user").
+func checkProxy(file, entry string, c kubeconfig.Cluster) []Finding {
+	if c.ProxyURL == "" {
+		return nil
+	}
+	u, err := url.Parse(c.ProxyURL)
+	switch {
+	case err != nil:
+		return []Finding{newFinding("KCA018", file, entry, "proxy URL cannot be parsed")}
+	case !proxySchemes[u.Scheme]:
+		return []Finding{newFinding("KCA018", file, entry, "proxy URL has an unsupported scheme (kubectl accepts http, https and socks5)")}
+	case u.Host == "":
+		return []Finding{newFinding("KCA018", file, entry, "proxy URL has no host")}
+	}
+
+	var out []Finding
+	if u.User != nil {
+		out = append(out, newFinding("KCA020", file, entry, "proxy URL for %s embeds credentials", u.Host))
+	}
+	if c.InsecureSkipTLSVerify {
+		out = append(out, newFinding("KCA021", file, entry, "traffic goes through proxy %s with TLS verification disabled", u.Host))
+	}
+	return append(out, newFinding("KCA022", file, entry, "traffic goes through %s proxy %s", u.Scheme, u.Host))
 }
 
 func checkUser(file string, nu kubeconfig.NamedUser, o Options) []Finding {
@@ -46,6 +77,7 @@ func checkUser(file string, nu kubeconfig.NamedUser, o Options) []Finding {
 			out = append(out, newFinding("KCA010", file, entry, "bearer token is stored in the file"))
 		}
 	}
+	out = append(out, checkTokenFile(file, entry, u)...)
 	if u.ClientKeyData != "" {
 		out = append(out, newFinding("KCA011", file, entry, "client-key-data holds the private key inline"))
 	}
@@ -62,6 +94,28 @@ func checkUser(file string, nu kubeconfig.NamedUser, o Options) []Finding {
 
 // isNonExpiringJWT decodes (never verifies) a JWT payload and reports whether
 // it lacks an exp claim. Non-JWT tokens return false.
+// checkTokenFile audits the content and permissions of tokenFile. Pointing to
+// a file is the recommended pattern (e.g. a projected service-account token),
+// so unlike an inline token it is not a finding by itself.
+func checkTokenFile(file, entry string, u kubeconfig.User) []Finding {
+	if u.TokenFile == "" {
+		return nil
+	}
+	if u.TokenFileErr != nil {
+		return []Finding{newFinding("KCA017", file, entry, "token file unreadable: %s", describeReadErr(u.TokenFileErr))}
+	}
+	var out []Finding
+	if isNonExpiringJWT(strings.TrimSpace(string(u.TokenFileData))) {
+		out = append(out, newFinding("KCA009", file, entry, "token file holds a JWT without an exp claim"))
+	}
+	if runtime.GOOS != "windows" { // Windows ACLs are not reflected in the permission bits
+		if perm := u.TokenFileMode.Perm(); perm&0o077 != 0 {
+			out = append(out, newFinding("KCA019", file, entry, "token file mode is %04o; group or others can access it", perm))
+		}
+	}
+	return out
+}
+
 func isNonExpiringJWT(token string) bool {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {

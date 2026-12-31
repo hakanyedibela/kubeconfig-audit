@@ -42,10 +42,18 @@ var Rules = []Rule{
 		"Select an existing context with kubectl config use-context."},
 	{"KCA016", Medium, "Kubeconfig is accessible by other users",
 		"Restrict it to its owner: chmod 600 <file>."},
-	{"KCA017", Medium, "Certificate could not be audited",
-		"Check that the referenced file exists and holds a PEM certificate. Until then this entry is unaudited, so treat it as untrusted."},
-	{"KCA018", Low, "Server URL cannot be parsed",
-		"Fix the server URL; kubectl cannot use this cluster entry, and its transport security cannot be checked."},
+	{"KCA017", Medium, "Referenced file could not be audited",
+		"Check that the referenced certificate or token file exists and is readable. Until then this entry is unaudited, so treat it as untrusted."},
+	{"KCA018", Low, "Server or proxy URL cannot be used",
+		"Fix the URL (proxies must use http, https or socks5); kubectl cannot use this cluster entry, and its transport security cannot be checked."},
+	{"KCA019", Medium, "Token file is accessible by other users",
+		"Restrict the token file to its owner: chmod 600 <file>."},
+	{"KCA020", High, "Proxy URL contains credentials",
+		"Remove the user name and password from proxy-url and authenticate to the proxy another way; rotate the password, it has been stored in plain text."},
+	{"KCA021", Critical, "Proxy combined with disabled TLS verification",
+		"Remove insecure-skip-tls-verify and set the cluster CA. Without verification, whoever runs the proxy can read and change all API traffic, including credentials."},
+	{"KCA022", Info, "Cluster traffic goes through a proxy",
+		"Confirm you trust this proxy. With TLS verification on it cannot read API traffic, but it sees which servers you connect to and when."},
 }
 
 // RuleByID looks up a rule's metadata.
