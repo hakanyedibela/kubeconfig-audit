@@ -142,3 +142,16 @@ func TestUnreadableFileDoesNotPrintCleanResult(t *testing.T) {
 		t.Fatalf("exit=%d out=%q stderr=%q", code, out, stderr)
 	}
 }
+
+func TestDoubleDashTreatsFlagLikeNamesAsFiles(t *testing.T) {
+	// The GitHub Action passes "--" before user-supplied file names, so a file
+	// called "--version" or "--fail-on=none" cannot change behaviour.
+	code, out, _ := runCLI(nil, "--", "--version")
+	if code != 2 || strings.Contains(out, "kubeconfig-audit dev") {
+		t.Fatalf("exit=%d out=%q", code, out)
+	}
+	code, _, _ = runCLI(nil, "--fail-on", "high", "--", write(t, insecureConfig), "--fail-on=none")
+	if code != 2 { // the flag-like name is a missing file -> fail closed
+		t.Fatalf("exit=%d, want 2", code)
+	}
+}

@@ -9,7 +9,7 @@ inputs:
     required: true
   fail-on:
     description: Fail if a finding is at least this severe (info, low, medium, high, critical, none)
-    default: high
+    default: medium
   format:
     description: Output format (table, json, sarif)
     default: table
@@ -37,8 +37,9 @@ runs:
         INPUT_OUTPUT: ${{ inputs.output }}
       run: |
         read -r -a files <<< "$INPUT_FILES"
+        # "--" ends flag parsing: a file named like a flag stays a file name.
         if [[ -n "$INPUT_OUTPUT" ]]; then
-          "$RUNNER_TEMP/kubeconfig-audit" --fail-on "$INPUT_FAIL_ON" --format "$INPUT_FORMAT" "${files[@]}" > "$INPUT_OUTPUT"
+          "$RUNNER_TEMP/kubeconfig-audit" --fail-on "$INPUT_FAIL_ON" --format "$INPUT_FORMAT" -- "${files[@]}" > "$INPUT_OUTPUT"
         else
-          "$RUNNER_TEMP/kubeconfig-audit" --fail-on "$INPUT_FAIL_ON" --format "$INPUT_FORMAT" "${files[@]}"
+          "$RUNNER_TEMP/kubeconfig-audit" --fail-on "$INPUT_FAIL_ON" --format "$INPUT_FORMAT" -- "${files[@]}"
         fi
