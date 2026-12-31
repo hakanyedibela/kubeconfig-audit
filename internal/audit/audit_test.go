@@ -228,7 +228,7 @@ func TestFindingsNeverContainSecrets(t *testing.T) {
 
 func TestEveryRuleHasMetadata(t *testing.T) {
 	for _, id := range []string{"KCA001", "KCA002", "KCA003", "KCA004", "KCA005", "KCA006", "KCA007", "KCA008",
-		"KCA009", "KCA010", "KCA011", "KCA012", "KCA013", "KCA014", "KCA015", "KCA016", "KCA017"} {
+		"KCA009", "KCA010", "KCA011", "KCA012", "KCA013", "KCA014", "KCA015", "KCA016", "KCA017", "KCA018"} {
 		r, ok := RuleByID(id)
 		if !ok || r.Title == "" || r.Remediation == "" {
 			t.Errorf("rule %s missing or incomplete: %+v", id, r)
@@ -245,5 +245,35 @@ func TestParseSeverity(t *testing.T) {
 	}
 	if _, err := ParseSeverity("bogus"); err == nil {
 		t.Error("expected error for unknown severity")
+	}
+}
+
+func TestMalformedServerURL(t *testing.T) {
+	assertRules(t, Run([]*kubeconfig.Config{withCluster(kubeconfig.Cluster{Server: "http://host:80x"})}, opts()), "KCA007")
+	assertRules(t, Run([]*kubeconfig.Config{withCluster(kubeconfig.Cluster{Server: "https://a b%zz"})}, opts()), "KCA018")
+}
+
+func TestUnauditableCertificateIsMedium(t *testing.T) {
+	got := Run([]*kubeconfig.Config{withUser(kubeconfig.User{ClientCertificatePEM: []byte("junk")})}, opts())
+	if len(got) != 1 || got[0].Severity != Medium {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestReadErrorsAreGeneric(t *testing.T) {
+	u := kubeconfig.User{ClientCertificateErr: &fs.PathError{Op: "open", Path: "/etc/shadow", Err: fs.ErrPermission}}
+	got := Run([]*kubeconfig.Config{withUser(u)}, opts())
+	if len(got) != 1 || !strings.Contains(got[0].Message, "permission denied") || strings.Contains(got[0].Message, "open ") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestFindingsStripControlAndFormatCharacters(t *testing.T) {
+	cfg := withUser(kubeconfig.User{Password: "x"})
+	cfg.Users[0].Name = "adm\u202Enimda\x1b[31m"
+	for _, f := range Run([]*kubeconfig.Config{cfg}, opts()) {
+		if strings.ContainsAny(f.Entry+f.Message, "\u202E\x1b") {
+			t.Fatalf("unsanitized finding: %q", f.Entry)
+		}
 	}
 }

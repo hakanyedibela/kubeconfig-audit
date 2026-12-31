@@ -8,7 +8,9 @@ package audit
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/hakanyedibela/kubeconfig-audit/internal/kubeconfig"
 )
@@ -56,5 +58,17 @@ func newFinding(ruleID, file, entry, format string, args ...any) Finding {
 	if !ok {
 		panic("audit: unknown rule " + ruleID) // programming error, caught by tests
 	}
-	return Finding{RuleID: ruleID, Severity: r.Severity, File: file, Entry: entry, Message: fmt.Sprintf(format, args...)}
+	return Finding{RuleID: ruleID, Severity: r.Severity, File: file, Entry: sanitize(entry), Message: sanitize(fmt.Sprintf(format, args...))}
+}
+
+// sanitize drops control characters (terminal escape sequences) and Unicode
+// format characters such as U+202E RIGHT-TO-LEFT OVERRIDE, which could make a
+// name from a hostile kubeconfig display as something else.
+func sanitize(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
 }

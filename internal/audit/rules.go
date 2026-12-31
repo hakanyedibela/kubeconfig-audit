@@ -42,8 +42,10 @@ var Rules = []Rule{
 		"Select an existing context with kubectl config use-context."},
 	{"KCA016", Medium, "Kubeconfig is accessible by other users",
 		"Restrict it to its owner: chmod 600 <file>."},
-	{"KCA017", Info, "Certificate could not be read",
-		"Check that the referenced file exists and holds a PEM certificate; the entry could not be audited."},
+	{"KCA017", Medium, "Certificate could not be audited",
+		"Check that the referenced file exists and holds a PEM certificate. Until then this entry is unaudited, so treat it as untrusted."},
+	{"KCA018", Low, "Server URL cannot be parsed",
+		"Fix the server URL; kubectl cannot use this cluster entry, and its transport security cannot be checked."},
 }
 
 // RuleByID looks up a rule's metadata.

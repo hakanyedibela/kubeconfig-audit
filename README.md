@@ -37,8 +37,11 @@ A tool that reads your credentials has to be trustworthy itself:
 - **Never prints secrets.** Tokens, passwords, keys, certificate data, exec arguments and environment values
   never appear in any output format or error message. Parse errors are reduced to a line number, because YAML
   libraries quote the offending value. Regression tests enforce this.
-- **Hostile input is bounded.** Files are capped at 10 MiB and must be regular files. Control characters in
-  names are stripped from terminal output (no escape-sequence injection).
+- **Hostile input is bounded.** Files are capped at 10 MiB and must be regular files (no devices or FIFOs).
+  Referenced certificate files are read once each, and the total certificate data per kubeconfig is capped,
+  as is the number of entries. Control and Unicode format characters (e.g. right-to-left overrides) are
+  stripped from names in every output format, so a crafted name can't inject terminal escape sequences or
+  disguise itself.
 - **Small supply chain.** One dependency (`go.yaml.in/yaml/v3`), static binaries, and release checksums
   signed with Sigstore cosign.
 
@@ -64,10 +67,16 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 | KCA014 | medium   | Context references a cluster or user that doesn't exist |
 | KCA015 | low      | `current-context` doesn't exist |
 | KCA016 | medium   | File is readable or writable by group/others |
-| KCA017 | info     | A certificate couldn't be read or parsed, so that entry wasn't audited |
+| KCA017 | medium   | A certificate couldn't be read or parsed, so that entry wasn't audited |
+| KCA018 | low      | Server URL can't be parsed (a malformed `http://` URL still counts as KCA007) |
 
 Every finding comes with a remediation hint (shown in SARIF/GitHub code scanning). JWTs are only decoded to
-look for `exp`, never verified and never printed.
+look for `exp`, never verified and never printed. Certificate paths in a kubeconfig are resolved like kubectl
+does (relative to the kubeconfig's directory, absolute paths anywhere).
+
+> **Auditing a kubeconfig from someone else?** Use `--fail-on info`. At the CLI default (`high`), an `exec`
+> plugin (KCA012) passes, because on your own machine `aws eks get-token` and friends are normal. In a file
+> you didn't write, that same entry is a command that runs on your machine the moment you use the context.
 
 ## Install
 
@@ -128,14 +137,16 @@ $ kubeconfig-audit --format json examples/insecure-kubeconfig.yaml | jq '.summar
 ### In CI (GitHub Actions)
 
 Kubeconfigs committed to repositories (for tests, demos or tooling) are a classic leak. The action builds the
-tool from source at the ref you pin:
+tool from source at the ref you pin, and defaults to `fail-on: medium`, because any credential committed to a
+repository (token, embedded key) is a problem:
 
 ```yaml
 - uses: hakanyedibela/kubeconfig-audit@<commit-sha>
   with:
     files: deploy/kubeconfig.yaml
-    fail-on: high
 ```
+
+File names are passed after `--`, so a file named like a flag (`--fail-on=none`) can't change the result.
 
 With `format: sarif` and `output: results.sarif`, upload the file with `github/codeql-action/upload-sarif`
 and findings show up in the repository's **Security → Code scanning** tab, ranked by severity.

@@ -4,8 +4,11 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io/fs"
 	"slices"
 	"time"
+
+	"github.com/hakanyedibela/kubeconfig-audit/internal/kubeconfig"
 )
 
 // maxClientCertLifetime matches the CA/Browser Forum limit for public TLS
@@ -42,7 +45,7 @@ func parseCerts(pemBytes []byte) ([]*x509.Certificate, error) {
 
 func checkClientCert(file, entry string, pemBytes []byte, readErr error, o Options) []Finding {
 	if readErr != nil {
-		return []Finding{newFinding("KCA017", file, entry, "client certificate unreadable: %v", readErr)}
+		return []Finding{newFinding("KCA017", file, entry, "client certificate unreadable: %s", describeReadErr(readErr))}
 	}
 	if len(pemBytes) == 0 {
 		return nil
@@ -74,7 +77,7 @@ func checkClientCert(file, entry string, pemBytes []byte, readErr error, o Optio
 
 func checkCA(file, entry string, pemBytes []byte, readErr error, o Options) []Finding {
 	if readErr != nil {
-		return []Finding{newFinding("KCA017", file, entry, "CA certificate unreadable: %v", readErr)}
+		return []Finding{newFinding("KCA017", file, entry, "CA certificate unreadable: %s", describeReadErr(readErr))}
 	}
 	if len(pemBytes) == 0 {
 		return nil
@@ -93,3 +96,22 @@ func checkCA(file, entry string, pemBytes []byte, readErr error, o Options) []Fi
 }
 
 func day(t time.Time) string { return t.UTC().Format("2006-01-02") }
+
+// describeReadErr reduces a read error to a category. OS error text adds
+// nothing for the user but tells CI logs about the runner's filesystem.
+func describeReadErr(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "file not found"
+	case errors.Is(err, fs.ErrPermission):
+		return "permission denied"
+	case errors.Is(err, kubeconfig.ErrNotRegular):
+		return "not a regular file"
+	case errors.Is(err, kubeconfig.ErrTooLarge):
+		return "file exceeds size limit"
+	case errors.Is(err, kubeconfig.ErrCertBudget):
+		return "certificate data budget exceeded"
+	default:
+		return "unreadable"
+	}
+}

@@ -18,7 +18,14 @@ func checkCluster(file string, nc kubeconfig.NamedCluster, o Options) []Finding 
 	if c.InsecureSkipTLSVerify {
 		out = append(out, newFinding("KCA006", file, entry, "insecure-skip-tls-verify is true"))
 	}
-	if u, err := url.Parse(c.Server); err == nil && strings.EqualFold(u.Scheme, "http") {
+	u, err := url.Parse(c.Server)
+	switch {
+	case err != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(c.Server)), "http://"):
+		// Malformed, but clearly plain HTTP: don't let a typo hide the finding.
+		out = append(out, newFinding("KCA007", file, entry, "server URL is malformed and uses plain HTTP"))
+	case err != nil:
+		out = append(out, newFinding("KCA018", file, entry, "server URL cannot be parsed"))
+	case strings.EqualFold(u.Scheme, "http"):
 		out = append(out, newFinding("KCA007", file, entry, "server %s uses plain HTTP", u.Host))
 	}
 	return append(out, checkCA(file, entry, c.CAPEM, c.CAErr, o)...)
