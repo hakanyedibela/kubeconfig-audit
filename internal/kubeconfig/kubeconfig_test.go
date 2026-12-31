@@ -146,6 +146,51 @@ users:
 	}
 }
 
+func TestLoadReadsTokenFileAndProxyURL(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "token", "TOKENDATA\n")
+	p := writeFile(t, dir, "config", `clusters:
+- name: k
+  cluster:
+    server: https://x
+    proxy-url: socks5://proxy:1080
+users:
+- name: u
+  user:
+    tokenFile: token
+`)
+
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	u := cfg.Users[0].User
+	if string(u.TokenFileData) != "TOKENDATA\n" || u.TokenFileErr != nil {
+		t.Fatalf("token file = %q, %v", u.TokenFileData, u.TokenFileErr)
+	}
+	if u.TokenFileMode.Perm() != 0o600 {
+		t.Fatalf("token file mode = %v", u.TokenFileMode)
+	}
+	if got := cfg.Clusters[0].Cluster.ProxyURL; got != "socks5://proxy:1080" {
+		t.Fatalf("proxy-url = %q", got)
+	}
+}
+
+func TestOversizedTokenFileRejected(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "token", strings.Repeat("a", MaxTokenFileSize+1))
+	p := writeFile(t, dir, "config", "users:\n- name: u\n  user:\n    tokenFile: token\n")
+
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	u := cfg.Users[0].User
+	if !errors.Is(u.TokenFileErr, ErrTooLarge) || u.TokenFileData != nil {
+		t.Fatalf("TokenFileErr = %v, data %d bytes", u.TokenFileErr, len(u.TokenFileData))
+	}
+}
+
 func TestLoadRecordsUnreadableReferencedFile(t *testing.T) {
 	p := writeFile(t, t.TempDir(), "config", `users:
 - name: u
@@ -197,7 +242,7 @@ func TestRepeatedReferencesAreBounded(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	last := cfg.Clusters[len(cfg.Clusters)-1].Cluster
-	if !errors.Is(last.CAErr, ErrCertBudget) || last.CAPEM != nil {
+	if !errors.Is(last.CAErr, ErrReadBudget) || last.CAPEM != nil {
 		t.Fatalf("expected the certificate budget to be exhausted, got err=%v len=%d", last.CAErr, len(last.CAPEM))
 	}
 	if first := cfg.Clusters[0].Cluster; first.CAErr != nil || len(first.CAPEM) != 1<<20 {
@@ -215,5 +260,31 @@ func TestTooManyEntriesRejected(t *testing.T) {
 
 	if _, err := Load(p); !errors.Is(err, ErrTooManyEntries) {
 		t.Fatalf("err = %v, want ErrTooManyEntries", err)
+	}
+}
+
+// Distinct files that each fail the budget must not pile up in the cache:
+// once the budget is spent, no further file is read at all.
+func TestDistinctFilesOverBudgetAreNotRead(t *testing.T) {
+	dir := t.TempDir()
+	const n, size = 10, 9 << 20 // 90 MiB in total, over MaxReferencedBytes
+	big := strings.Repeat("a", size)
+	r := &resolver{dir: dir, cache: map[string]cachedFile{}}
+	for i := range n {
+		name := fmt.Sprintf("f%d.pem", i)
+		if i < n-1 { // the last file does not exist: "not found" would prove it was looked up
+			writeFile(t, dir, name, big)
+		}
+		_, _ = r.resolve("", name) // over-budget errors are the point of the test
+	}
+	held := 0
+	for _, c := range r.cache {
+		held += len(c.data)
+	}
+	if held > MaxReferencedBytes {
+		t.Fatalf("cache holds %d MiB, more than the %d MiB budget", held>>20, MaxReferencedBytes>>20)
+	}
+	if c := r.cache[filepath.Join(dir, "f9.pem")]; !errors.Is(c.err, ErrReadBudget) {
+		t.Fatalf("last file: err %v; want ErrReadBudget without touching the disk", c.err)
 	}
 }

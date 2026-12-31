@@ -22,10 +22,13 @@ import (
 // /dev/zero or a huge file from exhausting memory.
 const MaxFileSize = 10 << 20
 
-// MaxCertBytes bounds the certificate data one Load hands to the auditor,
-// counted per reference (a file referenced 1000 times counts 1000 times),
-// because every reference is parsed again.
-const MaxCertBytes = 64 << 20
+// MaxReferencedBytes bounds the data from certificates and token files that
+// one Load hands to the auditor, counted per reference (a file referenced 1000
+// times counts 1000 times), because every reference is parsed again.
+const MaxReferencedBytes = 64 << 20
+
+// MaxTokenFileSize bounds a token file. Real bearer tokens are a few KiB.
+const MaxTokenFileSize = 64 << 10
 
 // MaxEntries bounds clusters + users + contexts in one file.
 const MaxEntries = 10000
@@ -33,8 +36,8 @@ const MaxEntries = 10000
 var (
 	// ErrTooLarge is returned when a file exceeds MaxFileSize.
 	ErrTooLarge = errors.New("file exceeds size limit")
-	// ErrCertBudget is recorded on entries once MaxCertBytes is used up.
-	ErrCertBudget = errors.New("certificate data budget exceeded")
+	// ErrReadBudget is recorded on entries once MaxReferencedBytes is used up.
+	ErrReadBudget = errors.New("referenced file data budget exceeded")
 	// ErrTooManyEntries is returned when a file exceeds MaxEntries.
 	ErrTooManyEntries = errors.New("too many entries")
 	// ErrNotRegular is returned for directories, devices, FIFOs and sockets.
@@ -63,6 +66,7 @@ type Cluster struct {
 	InsecureSkipTLSVerify    bool   `yaml:"insecure-skip-tls-verify"`
 	CertificateAuthority     string `yaml:"certificate-authority"`
 	CertificateAuthorityData string `yaml:"certificate-authority-data"`
+	ProxyURL                 string `yaml:"proxy-url"`
 
 	// CAPEM is the decoded CA bundle (from -data or the referenced file).
 	CAPEM []byte `yaml:"-"`
@@ -93,6 +97,14 @@ type User struct {
 	ClientCertificatePEM []byte `yaml:"-"`
 	// ClientCertificateErr records why it could not be read or decoded.
 	ClientCertificateErr error `yaml:"-"`
+
+	// TokenFileData is the content of TokenFile. It is a secret: the auditor
+	// may inspect it but must never print it.
+	TokenFileData []byte `yaml:"-"`
+	// TokenFileMode is the TokenFile's permission bits.
+	TokenFileMode fs.FileMode `yaml:"-"`
+	// TokenFileErr records why TokenFile could not be read.
+	TokenFileErr error `yaml:"-"`
 }
 
 // ExecConfig is a credential plugin: a command kubectl would run.
@@ -161,7 +173,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w (%d > %d)", path, ErrTooManyEntries, n, MaxEntries)
 	}
 
-	r := &certResolver{dir: filepath.Dir(path), cache: map[string]cachedFile{}}
+	r := &resolver{dir: filepath.Dir(path), cache: map[string]cachedFile{}}
 	for i := range cfg.Clusters {
 		c := &cfg.Clusters[i].Cluster
 		c.CAPEM, c.CAErr = r.resolve(c.CertificateAuthorityData, c.CertificateAuthority)
@@ -169,6 +181,9 @@ func Load(path string) (*Config, error) {
 	for i := range cfg.Users {
 		u := &cfg.Users[i].User
 		u.ClientCertificatePEM, u.ClientCertificateErr = r.resolve(u.ClientCertificateData, u.ClientCertificate)
+		if u.TokenFile != "" {
+			u.TokenFileData, u.TokenFileMode, u.TokenFileErr = r.tokenFile(u.TokenFile)
+		}
 	}
 	return cfg, nil
 }
@@ -211,20 +226,57 @@ func readBounded(path string) ([]byte, fs.FileMode, error) {
 
 type cachedFile struct {
 	data []byte
+	mode fs.FileMode
 	err  error
 }
 
-// certResolver loads certificate data for one kubeconfig. Each referenced
-// file is read once, and the total handed out is capped by MaxCertBytes.
-type certResolver struct {
-	dir   string
-	cache map[string]cachedFile
-	used  int
+// resolver loads the files one kubeconfig references. Each file is read once.
+// Two budgets of MaxReferencedBytes apply: used caps what is handed out
+// (per reference), loaded caps what is read from disk and held in the cache.
+type resolver struct {
+	dir    string
+	cache  map[string]cachedFile
+	used   int
+	loaded int
 }
 
-// resolve returns certificate bytes from inline base64 data, or from a file
-// path resolved relative to the kubeconfig's directory (kubectl's rule).
-func (r *certResolver) resolve(inlineB64, file string) ([]byte, error) {
+// read returns a referenced file, resolving a relative path against the
+// kubeconfig's directory (kubectl's rule for certificates and token files).
+func (r *resolver) read(file string) cachedFile {
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(r.dir, file)
+	}
+	if c, ok := r.cache[file]; ok {
+		return c
+	}
+	var c cachedFile
+	if r.loaded >= MaxReferencedBytes {
+		c.err = ErrReadBudget
+	} else {
+		c.data, c.mode, c.err = readBounded(file)
+		// A rejected file still counts, so the bytes read from disk are
+		// bounded too, not only the bytes kept.
+		n := len(c.data)
+		if r.loaded+n > MaxReferencedBytes {
+			c = cachedFile{err: ErrReadBudget}
+		}
+		r.loaded += n
+	}
+	r.cache[file] = c
+	return c
+}
+
+// spend charges n bytes against the budget.
+func (r *resolver) spend(n int) error {
+	if r.used+n > MaxReferencedBytes {
+		return ErrReadBudget
+	}
+	r.used += n
+	return nil
+}
+
+// resolve returns certificate bytes from inline base64 data or a file.
+func (r *resolver) resolve(inlineB64, file string) ([]byte, error) {
 	var data []byte
 	switch {
 	case inlineB64 != "":
@@ -234,14 +286,7 @@ func (r *certResolver) resolve(inlineB64, file string) ([]byte, error) {
 		}
 		data = b
 	case file != "":
-		if !filepath.IsAbs(file) {
-			file = filepath.Join(r.dir, file)
-		}
-		c, ok := r.cache[file]
-		if !ok {
-			c.data, _, c.err = readBounded(file)
-			r.cache[file] = c
-		}
+		c := r.read(file)
 		if c.err != nil {
 			return nil, c.err
 		}
@@ -249,12 +294,25 @@ func (r *certResolver) resolve(inlineB64, file string) ([]byte, error) {
 	default:
 		return nil, nil
 	}
-
-	if r.used+len(data) > MaxCertBytes {
-		return nil, ErrCertBudget
+	if err := r.spend(len(data)); err != nil {
+		return nil, err
 	}
-	r.used += len(data)
 	return data, nil
+}
+
+// tokenFile returns a token file's content and permission bits.
+func (r *resolver) tokenFile(file string) ([]byte, fs.FileMode, error) {
+	c := r.read(file)
+	if c.err != nil {
+		return nil, 0, c.err
+	}
+	if len(c.data) > MaxTokenFileSize {
+		return nil, 0, fmt.Errorf("token file: %w (%d bytes)", ErrTooLarge, MaxTokenFileSize)
+	}
+	if err := r.spend(len(c.data)); err != nil {
+		return nil, 0, err
+	}
+	return c.data, c.mode, nil
 }
 
 var lineRe = regexp.MustCompile(`line (\d+)`)

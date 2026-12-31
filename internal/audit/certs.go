@@ -109,8 +109,8 @@ func describeReadErr(err error) string {
 		return "not a regular file"
 	case errors.Is(err, kubeconfig.ErrTooLarge):
 		return "file exceeds size limit"
-	case errors.Is(err, kubeconfig.ErrCertBudget):
-		return "certificate data budget exceeded"
+	case errors.Is(err, kubeconfig.ErrReadBudget):
+		return "data budget for referenced files exceeded"
 	default:
 		return "unreadable"
 	}

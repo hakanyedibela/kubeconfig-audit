@@ -33,3 +33,28 @@ func TestReferencedFIFODoesNotBlock(t *testing.T) {
 		t.Fatal("Load blocked on a FIFO")
 	}
 }
+
+func TestTokenFileFIFODoesNotBlock(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := writeFile(t, dir, "config", "users:\n- name: u\n  user:\n    tokenFile: token\n")
+
+	done := make(chan *Config, 1)
+	go func() {
+		cfg, err := Load(p)
+		if err != nil {
+			t.Errorf("Load: %v", err)
+		}
+		done <- cfg
+	}()
+	select {
+	case cfg := <-done:
+		if cfg != nil && cfg.Users[0].User.TokenFileErr == nil {
+			t.Fatal("expected TokenFileErr for a FIFO")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Load blocked on a FIFO")
+	}
+}
