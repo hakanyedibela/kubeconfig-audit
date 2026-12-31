@@ -1,0 +1,184 @@
+# kubeconfig-audit
+
+[![ci](https://github.com/hakanyedibela/kubeconfig-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/hakanyedibela/kubeconfig-audit/actions/workflows/ci.yml)
+
+**An offline security auditor for kubeconfig files.**
+
+Your `~/.kube/config` is a bag of credentials: client certificates, private keys, bearer tokens, sometimes
+passwords, plus commands kubectl will run on your behalf. It quietly accumulates stale, over-privileged and
+insecure entries. `kubeconfig-audit` reads it and tells you what's risky, without ever sending anything
+anywhere.
+
+```console
+$ kubeconfig-audit examples/insecure-kubeconfig.yaml
+examples/insecure-kubeconfig.yaml
+  CRITICAL  KCA001  user prod-admin    client certificate "kubernetes-admin" is in group system:masters (unrevocable cluster-admin)
+  HIGH      KCA006  cluster staging    insecure-skip-tls-verify is true
+  HIGH      KCA007  cluster legacy     server 10.0.0.5:8080 uses plain HTTP
+  HIGH      KCA008  user legacy-admin  basic-auth password for username "admin" is stored in the file
+  HIGH      KCA009  user deploy-sa     bearer token is a JWT without an exp claim
+  MEDIUM    KCA016  file               mode is 0644; group or others can access it
+  MEDIUM    KCA003  user ci-bot        client certificate expires in 11 days (2027-01-12)
+  MEDIUM    KCA014  context eks        cluster "eks-prod" is not defined
+  INFO      KCA012  user eks-user      runs "aws" (4 args, 0 env vars) to obtain credentials
+
+9 findings: 1 critical, 4 high, 3 medium, 1 info
+```
+
+(Date-based findings depend on when you run it; the example's certificates were generated on 2026-12-31.)
+
+## Security model
+
+A tool that reads your credentials has to be trustworthy itself:
+
+- **Fully offline.** No network access of any kind. It never contacts a cluster.
+- **Never executes anything.** `exec` credential plugins are reported, never run. Auditing a kubeconfig you
+  received from someone else can't run their code.
+- **Never prints secrets.** Tokens, passwords, keys, certificate data, exec arguments and environment values
+  never appear in any output format or error message. Parse errors are reduced to a line number, because YAML
+  libraries quote the offending value. Regression tests enforce this.
+- **Hostile input is bounded.** Files are capped at 10 MiB and must be regular files. Control characters in
+  names are stripped from terminal output (no escape-sequence injection).
+- **Small supply chain.** One dependency (`go.yaml.in/yaml/v3`), static binaries, and release checksums
+  signed with Sigstore cosign.
+
+See [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## Rules
+
+| ID     | Severity | Finding |
+|--------|----------|---------|
+| KCA001 | critical | Client certificate in `system:masters`: bypasses RBAC and can't be revoked without rotating the cluster CA |
+| KCA002 | high     | Client certificate has expired |
+| KCA003 | medium   | Client certificate expires within `--warn-days` (default 30) |
+| KCA004 | low      | Client certificate valid for more than 397 days |
+| KCA005 | high     | Cluster CA certificate has expired |
+| KCA006 | high     | `insecure-skip-tls-verify: true` |
+| KCA007 | high     | API server URL uses plain `http://` |
+| KCA008 | high     | Basic-auth password stored in the file |
+| KCA009 | high     | Bearer token is a JWT without `exp` (never expires, e.g. legacy service-account tokens) |
+| KCA010 | medium   | Static bearer token stored in the file |
+| KCA011 | medium   | Client private key embedded (`client-key-data`) |
+| KCA012 | info     | `exec` plugin: shows which program kubectl would run |
+| KCA013 | low      | Legacy `auth-provider` (removed from kubectl) |
+| KCA014 | medium   | Context references a cluster or user that doesn't exist |
+| KCA015 | low      | `current-context` doesn't exist |
+| KCA016 | medium   | File is readable or writable by group/others |
+| KCA017 | info     | A certificate couldn't be read or parsed, so that entry wasn't audited |
+
+Every finding comes with a remediation hint (shown in SARIF/GitHub code scanning). JWTs are only decoded to
+look for `exp`, never verified and never printed.
+
+## Install
+
+```bash
+go install github.com/hakanyedibela/kubeconfig-audit/cmd/kubeconfig-audit@latest
+```
+
+Prebuilt, signed binaries will be on the [releases](https://github.com/hakanyedibela/kubeconfig-audit/releases)
+page from the first tagged release on.
+
+**As a kubectl plugin:** put the binary on your `PATH` as `kubectl-audit_kubeconfig`:
+
+```console
+$ cp "$(go env GOPATH)/bin/kubeconfig-audit" /usr/local/bin/kubectl-audit_kubeconfig
+$ kubectl audit-kubeconfig
+```
+
+## Usage
+
+```
+Usage: kubeconfig-audit [flags] [kubeconfig ...]
+
+Audits kubeconfig files offline. Without arguments it reads $KUBECONFIG or ~/.kube/config.
+
+  -fail-on string
+    	exit 1 if a finding is at least this severe: info, low, medium, high, critical or none (default "high")
+  -format string
+    	output format: table, json or sarif (default "table")
+  -version
+    	print version and exit
+  -warn-days int
+    	warn about certificates expiring within this many days (default 30)
+```
+
+Without arguments it audits what kubectl would load: every file in `$KUBECONFIG`, or `~/.kube/config`.
+Files are checked together, so a context in one file may reference a user defined in another, exactly as
+kubectl merges them.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | No finding at or above `--fail-on` |
+| 1 | At least one finding at or above `--fail-on` |
+| 2 | Usage error, or a file couldn't be read or parsed (fails closed: an unreadable file never looks clean) |
+
+### JSON
+
+```console
+$ kubeconfig-audit --format json examples/insecure-kubeconfig.yaml | jq '.summary'
+{
+  "critical": 1,
+  "high": 4,
+  "info": 1,
+  "low": 0,
+  "medium": 3
+}
+```
+
+### In CI (GitHub Actions)
+
+Kubeconfigs committed to repositories (for tests, demos or tooling) are a classic leak. The action builds the
+tool from source at the ref you pin:
+
+```yaml
+- uses: hakanyedibela/kubeconfig-audit@<commit-sha>
+  with:
+    files: deploy/kubeconfig.yaml
+    fail-on: high
+```
+
+With `format: sarif` and `output: results.sarif`, upload the file with `github/codeql-action/upload-sarif`
+and findings show up in the repository's **Security → Code scanning** tab, ranked by severity.
+
+### pre-commit
+
+```yaml
+repos:
+  - repo: https://github.com/hakanyedibela/kubeconfig-audit
+    rev: <tag>
+    hooks:
+      - id: kubeconfig-audit
+```
+
+## Verifying releases
+
+From the first tagged release on, the release workflow signs `checksums.txt` keylessly with
+[cosign](https://github.com/sigstore/cosign). To verify a download:
+
+```bash
+cosign verify-blob checksums.txt \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity-regexp '^https://github.com/hakanyedibela/kubeconfig-audit/\.github/workflows/release\.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum --ignore-missing -c checksums.txt
+```
+
+## Development
+
+```bash
+make check     # gofmt, go vet, staticcheck, tests with -race, govulncheck
+make demo      # build and audit the insecure example
+git config core.hooksPath .githooks   # gitleaks on every commit
+```
+
+Test certificates are generated at test time; no key material is committed. See
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Non-goals
+
+Contacting clusters (e.g. to check what a token can actually do), running exec plugins, or rewriting your
+kubeconfig. Those need credentials or code execution, which would break the security model above.
+
+## License
+
+[MIT](LICENSE)
