@@ -2,6 +2,7 @@ package kubeconfig
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,5 +179,41 @@ func TestDefaultPaths(t *testing.T) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRepeatedReferencesAreBounded(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "big.pem", strings.Repeat("A", 1<<20)) // 1 MiB
+	var b strings.Builder
+	b.WriteString("clusters:\n")
+	for i := 0; i < 200; i++ { // 200 MiB if every reference were read in full
+		fmt.Fprintf(&b, "- name: c%d\n  cluster:\n    server: https://x\n    certificate-authority: big.pem\n", i)
+	}
+	p := writeFile(t, dir, "config", b.String())
+
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	last := cfg.Clusters[len(cfg.Clusters)-1].Cluster
+	if !errors.Is(last.CAErr, ErrCertBudget) || last.CAPEM != nil {
+		t.Fatalf("expected the certificate budget to be exhausted, got err=%v len=%d", last.CAErr, len(last.CAPEM))
+	}
+	if first := cfg.Clusters[0].Cluster; first.CAErr != nil || len(first.CAPEM) != 1<<20 {
+		t.Fatalf("first reference should load: err=%v", first.CAErr)
+	}
+}
+
+func TestTooManyEntriesRejected(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("contexts:\n")
+	for i := 0; i <= MaxEntries; i++ {
+		fmt.Fprintf(&b, "- name: c%d\n", i)
+	}
+	p := writeFile(t, t.TempDir(), "config", b.String())
+
+	if _, err := Load(p); !errors.Is(err, ErrTooManyEntries) {
+		t.Fatalf("err = %v, want ErrTooManyEntries", err)
 	}
 }

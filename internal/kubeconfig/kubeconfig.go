@@ -22,8 +22,24 @@ import (
 // /dev/zero or a huge file from exhausting memory.
 const MaxFileSize = 10 << 20
 
-// ErrTooLarge is returned when a file exceeds MaxFileSize.
-var ErrTooLarge = errors.New("file exceeds size limit")
+// MaxCertBytes bounds the certificate data one Load hands to the auditor,
+// counted per reference (a file referenced 1000 times counts 1000 times),
+// because every reference is parsed again.
+const MaxCertBytes = 64 << 20
+
+// MaxEntries bounds clusters + users + contexts in one file.
+const MaxEntries = 10000
+
+var (
+	// ErrTooLarge is returned when a file exceeds MaxFileSize.
+	ErrTooLarge = errors.New("file exceeds size limit")
+	// ErrCertBudget is recorded on entries once MaxCertBytes is used up.
+	ErrCertBudget = errors.New("certificate data budget exceeded")
+	// ErrTooManyEntries is returned when a file exceeds MaxEntries.
+	ErrTooManyEntries = errors.New("too many entries")
+	// ErrNotRegular is returned for directories, devices, FIFOs and sockets.
+	ErrNotRegular = errors.New("not a regular file")
+)
 
 // Config is one kubeconfig file as written on disk.
 type Config struct {
@@ -141,20 +157,34 @@ func Load(path string) (*Config, error) {
 	cfg.Path = path
 	cfg.Mode = mode
 
-	dir := filepath.Dir(path)
+	if n := len(cfg.Clusters) + len(cfg.Users) + len(cfg.Contexts); n > MaxEntries {
+		return nil, fmt.Errorf("%s: %w (%d > %d)", path, ErrTooManyEntries, n, MaxEntries)
+	}
+
+	r := &certResolver{dir: filepath.Dir(path), cache: map[string]cachedFile{}}
 	for i := range cfg.Clusters {
 		c := &cfg.Clusters[i].Cluster
-		c.CAPEM, c.CAErr = resolvePEM(c.CertificateAuthorityData, c.CertificateAuthority, dir)
+		c.CAPEM, c.CAErr = r.resolve(c.CertificateAuthorityData, c.CertificateAuthority)
 	}
 	for i := range cfg.Users {
 		u := &cfg.Users[i].User
-		u.ClientCertificatePEM, u.ClientCertificateErr = resolvePEM(u.ClientCertificateData, u.ClientCertificate, dir)
+		u.ClientCertificatePEM, u.ClientCertificateErr = r.resolve(u.ClientCertificateData, u.ClientCertificate)
 	}
 	return cfg, nil
 }
 
 // readBounded reads a regular file of at most MaxFileSize bytes.
+//
+// The type is checked before opening: opening a FIFO without a writer blocks
+// forever. It is checked again on the open file, so a swap between the two
+// calls still cannot slip a non-regular file through.
 func readBounded(path string) ([]byte, fs.FileMode, error) {
+	if info, err := os.Stat(path); err != nil {
+		return nil, 0, err
+	} else if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("%s: %w", path, ErrNotRegular)
+	}
+
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -166,7 +196,7 @@ func readBounded(path string) ([]byte, fs.FileMode, error) {
 		return nil, 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, 0, fmt.Errorf("%s: not a regular file", path)
+		return nil, 0, fmt.Errorf("%s: %w", path, ErrNotRegular)
 	}
 
 	data, err := io.ReadAll(io.LimitReader(f, MaxFileSize+1))
@@ -179,25 +209,52 @@ func readBounded(path string) ([]byte, fs.FileMode, error) {
 	return data, info.Mode(), nil
 }
 
-// resolvePEM returns certificate bytes from inline base64 data, or from a
-// file path resolved relative to the kubeconfig's directory (kubectl's rule).
-func resolvePEM(inlineB64, file, dir string) ([]byte, error) {
+type cachedFile struct {
+	data []byte
+	err  error
+}
+
+// certResolver loads certificate data for one kubeconfig. Each referenced
+// file is read once, and the total handed out is capped by MaxCertBytes.
+type certResolver struct {
+	dir   string
+	cache map[string]cachedFile
+	used  int
+}
+
+// resolve returns certificate bytes from inline base64 data, or from a file
+// path resolved relative to the kubeconfig's directory (kubectl's rule).
+func (r *certResolver) resolve(inlineB64, file string) ([]byte, error) {
+	var data []byte
 	switch {
 	case inlineB64 != "":
 		b, err := base64.StdEncoding.DecodeString(inlineB64)
 		if err != nil {
 			return nil, errors.New("inline certificate data is not valid base64")
 		}
-		return b, nil
+		data = b
 	case file != "":
 		if !filepath.IsAbs(file) {
-			file = filepath.Join(dir, file)
+			file = filepath.Join(r.dir, file)
 		}
-		b, _, err := readBounded(file)
-		return b, err
+		c, ok := r.cache[file]
+		if !ok {
+			c.data, _, c.err = readBounded(file)
+			r.cache[file] = c
+		}
+		if c.err != nil {
+			return nil, c.err
+		}
+		data = c.data
 	default:
 		return nil, nil
 	}
+
+	if r.used+len(data) > MaxCertBytes {
+		return nil, ErrCertBudget
+	}
+	r.used += len(data)
+	return data, nil
 }
 
 var lineRe = regexp.MustCompile(`line (\d+)`)
