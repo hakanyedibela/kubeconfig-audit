@@ -78,6 +78,7 @@ func checkUser(file string, nu kubeconfig.NamedUser, o Options) []Finding {
 		}
 	}
 	out = append(out, checkTokenFile(file, entry, u)...)
+	out = append(out, checkClientKeyFile(file, entry, u)...)
 	if u.ClientKeyData != "" {
 		out = append(out, newFinding("KCA011", file, entry, "client-key-data holds the private key inline"))
 	}
@@ -114,6 +115,23 @@ func checkTokenFile(file, entry string, u kubeconfig.User) []Finding {
 		}
 	}
 	return out
+}
+
+// checkClientKeyFile audits the permissions of the client-key file.
+func checkClientKeyFile(file, entry string, u kubeconfig.User) []Finding {
+	if u.ClientKey == "" {
+		return nil
+	}
+	if u.ClientKeyErr != nil {
+		return []Finding{newFinding("KCA017", file, entry, "client key file unreadable: %s", describeReadErr(u.ClientKeyErr))}
+	}
+	if runtime.GOOS == "windows" { // Windows ACLs are not reflected in the permission bits
+		return nil
+	}
+	if perm := u.ClientKeyMode.Perm(); perm&0o077 != 0 {
+		return []Finding{newFinding("KCA023", file, entry, "client key file mode is %04o; group or others can access it", perm)}
+	}
+	return nil
 }
 
 func isNonExpiringJWT(token string) bool {

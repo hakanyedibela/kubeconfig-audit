@@ -192,6 +192,35 @@ func TestUnreadableTokenFileIsGeneric(t *testing.T) {
 	}
 }
 
+func TestClientKeyFileRules(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix permission bits only")
+	}
+	tests := []struct {
+		name string
+		u    kubeconfig.User
+		want []string
+	}{
+		{"owner only", kubeconfig.User{ClientKey: "k", ClientKeyMode: 0o600}, nil},
+		{"group readable", kubeconfig.User{ClientKey: "k", ClientKeyMode: 0o640}, []string{"KCA023"}},
+		{"world readable", kubeconfig.User{ClientKey: "k", ClientKeyMode: 0o644}, []string{"KCA023"}},
+		{"missing", kubeconfig.User{ClientKey: "k", ClientKeyErr: fs.ErrNotExist}, []string{"KCA017"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertRules(t, Run([]*kubeconfig.Config{withUser(tt.u)}, opts()), tt.want...)
+		})
+	}
+}
+
+func TestUnreadableClientKeyIsGeneric(t *testing.T) {
+	u := kubeconfig.User{ClientKey: "k", ClientKeyErr: &fs.PathError{Op: "stat", Path: "/root/.kube/key", Err: fs.ErrPermission}}
+	got := Run([]*kubeconfig.Config{withUser(u)}, opts())
+	if len(got) != 1 || !strings.Contains(got[0].Message, "client key file unreadable: permission denied") || strings.Contains(got[0].Message, "/root") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestProxyRules(t *testing.T) {
 	tests := []struct {
 		name string
@@ -305,7 +334,7 @@ func TestFindingsNeverContainSecrets(t *testing.T) {
 func TestEveryRuleHasMetadata(t *testing.T) {
 	for _, id := range []string{"KCA001", "KCA002", "KCA003", "KCA004", "KCA005", "KCA006", "KCA007", "KCA008",
 		"KCA009", "KCA010", "KCA011", "KCA012", "KCA013", "KCA014", "KCA015", "KCA016", "KCA017", "KCA018",
-		"KCA019", "KCA020", "KCA021", "KCA022"} {
+		"KCA019", "KCA020", "KCA021", "KCA022", "KCA023"} {
 		r, ok := RuleByID(id)
 		if !ok || r.Title == "" || r.Remediation == "" {
 			t.Errorf("rule %s missing or incomplete: %+v", id, r)

@@ -105,6 +105,12 @@ type User struct {
 	TokenFileMode fs.FileMode `yaml:"-"`
 	// TokenFileErr records why TokenFile could not be read.
 	TokenFileErr error `yaml:"-"`
+
+	// ClientKeyMode is the ClientKey file's mode. The key itself is never
+	// opened: the auditor only needs its permissions.
+	ClientKeyMode fs.FileMode `yaml:"-"`
+	// ClientKeyErr records why ClientKey could not be stat'ed.
+	ClientKeyErr error `yaml:"-"`
 }
 
 // ExecConfig is a credential plugin: a command kubectl would run.
@@ -184,6 +190,9 @@ func Load(path string) (*Config, error) {
 		if u.TokenFile != "" {
 			u.TokenFileData, u.TokenFileMode, u.TokenFileErr = r.tokenFile(u.TokenFile)
 		}
+		if u.ClientKey != "" {
+			u.ClientKeyMode, u.ClientKeyErr = r.statOnly(u.ClientKey)
+		}
 	}
 	return cfg, nil
 }
@@ -243,9 +252,7 @@ type resolver struct {
 // read returns a referenced file, resolving a relative path against the
 // kubeconfig's directory (kubectl's rule for certificates and token files).
 func (r *resolver) read(file string) cachedFile {
-	if !filepath.IsAbs(file) {
-		file = filepath.Join(r.dir, file)
-	}
+	file = r.abs(file)
 	if c, ok := r.cache[file]; ok {
 		return c
 	}
@@ -298,6 +305,27 @@ func (r *resolver) resolve(inlineB64, file string) ([]byte, error) {
 		return nil, err
 	}
 	return data, nil
+}
+
+// statOnly returns the mode of a referenced file without opening it, so it
+// neither reads secrets nor blocks on a FIFO.
+func (r *resolver) statOnly(file string) (fs.FileMode, error) {
+	info, err := os.Stat(r.abs(file))
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("%s: %w", file, ErrNotRegular)
+	}
+	return info.Mode(), nil
+}
+
+// abs resolves a referenced path like kubectl: relative to the kubeconfig.
+func (r *resolver) abs(file string) string {
+	if filepath.IsAbs(file) {
+		return file
+	}
+	return filepath.Join(r.dir, file)
 }
 
 // tokenFile returns a token file's content and permission bits.

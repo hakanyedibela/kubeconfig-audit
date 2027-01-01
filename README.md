@@ -22,16 +22,17 @@ examples/insecure-kubeconfig.yaml
   HIGH      KCA009  user build-sa      token file holds a JWT without an exp claim
   MEDIUM    KCA016  file               mode is 0644; group or others can access it
   MEDIUM    KCA003  user ci-bot        client certificate expires in 11 days (2027-01-12)
+  MEDIUM    KCA023  user ci-bot        client key file mode is 0644; group or others can access it
   MEDIUM    KCA019  user build-sa      token file mode is 0644; group or others can access it
   MEDIUM    KCA014  context eks        cluster "eks-prod" is not defined
   INFO      KCA022  cluster staging    traffic goes through http proxy proxy.example.com:3128
   INFO      KCA012  user eks-user      runs "aws" (4 args, 0 env vars) to obtain credentials
 
-14 findings: 2 critical, 6 high, 4 medium, 2 info
+15 findings: 2 critical, 6 high, 5 medium, 2 info
 ```
 
 (Date-based findings depend on when you run it; the example's certificates were generated on 2026-12-31.
-KCA016 and KCA019 depend on your umask: git checks files out as 0644 by default.)
+KCA016, KCA019 and KCA023 depend on your umask: git checks files out as 0644 by default.)
 
 ## Security model
 
@@ -44,6 +45,7 @@ A tool that reads your credentials has to be trustworthy itself:
   certificate data, exec arguments and environment values never appear in any output format or error message. Parse errors are reduced to a line number, because YAML
   libraries quote the offending value. Regression tests enforce this.
 - **Hostile input is bounded.** Files are capped at 10 MiB and must be regular files (no devices or FIFOs).
+  Private key files referenced by `client-key` are never opened, only their permissions checked.
   Referenced certificate and token files are read once each, token files are capped at 64 KiB, and both the
   data read from disk and the data audited per kubeconfig are capped, as is the number of entries. Control and Unicode format characters (e.g. right-to-left overrides) are
   stripped from names in every output format, so a crafted name can't inject terminal escape sequences or
@@ -79,6 +81,7 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 | KCA020 | high     | `proxy-url` contains a user name or password |
 | KCA021 | critical | `proxy-url` together with `insecure-skip-tls-verify`: the proxy operator can read and change all API traffic |
 | KCA022 | info     | `proxy-url` is set: shows which proxy sees your connections |
+| KCA023 | medium   | `client-key` file is readable or writable by group/others (the key is never opened, only its permissions checked) |
 
 Every finding comes with a remediation hint (shown in SARIF/GitHub code scanning). JWTs are only decoded to
 look for `exp`, never verified and never printed. Certificate and token file paths in a kubeconfig are resolved
@@ -142,7 +145,7 @@ $ kubeconfig-audit --format json examples/insecure-kubeconfig.yaml | jq '.summar
   "high": 6,
   "info": 2,
   "low": 0,
-  "medium": 4
+  "medium": 5
 }
 ```
 

@@ -176,6 +176,55 @@ users:
 	}
 }
 
+// The private key is only stat'ed, never opened: a key the auditor cannot
+// read (mode 0000) still yields its permission bits and no error.
+func TestClientKeyIsStatNotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-0000 files")
+	}
+	dir := t.TempDir()
+	key := writeFile(t, dir, "client.key", "not read")
+	if err := os.Chmod(key, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	p := writeFile(t, dir, "config", "users:\n- name: u\n  user:\n    client-key: client.key\n")
+
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	u := cfg.Users[0].User
+	if u.ClientKeyErr != nil || u.ClientKeyMode.Perm() != 0o000 || !u.ClientKeyMode.IsRegular() {
+		t.Fatalf("ClientKeyMode = %v, ClientKeyErr = %v", u.ClientKeyMode, u.ClientKeyErr)
+	}
+}
+
+func TestClientKeyMissingOrNotRegular(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "keydir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := writeFile(t, dir, "config", `users:
+- name: missing
+  user:
+    client-key: /does/not/exist.key
+- name: dir
+  user:
+    client-key: keydir
+`)
+
+	cfg, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if err := cfg.Users[0].User.ClientKeyErr; !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing key: err = %v", err)
+	}
+	if err := cfg.Users[1].User.ClientKeyErr; !errors.Is(err, ErrNotRegular) {
+		t.Errorf("directory as key: err = %v", err)
+	}
+}
+
 func TestOversizedTokenFileRejected(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "token", strings.Repeat("a", MaxTokenFileSize+1))

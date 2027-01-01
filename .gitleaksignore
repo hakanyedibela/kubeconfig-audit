@@ -1,6 +1,6 @@
 # Unsigned dummy JWTs (alg "none", no signature) in the deliberately insecure example.
 # Test fixtures use inline "gitleaks:allow" comments instead, which survive line shifts.
-examples/insecure-kubeconfig.yaml:jwt:34
+examples/insecure-kubeconfig.yaml:jwt:35
 examples/build-sa.token:jwt:1
 # The same dummy values in the commits that first added them (history scans).
 7aa349993da201d79afdf748ce051fe506669275:examples/insecure-kubeconfig.yaml:jwt:32

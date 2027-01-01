@@ -54,6 +54,8 @@ var Rules = []Rule{
 		"Remove insecure-skip-tls-verify and set the cluster CA. Without verification, whoever runs the proxy can read and change all API traffic, including credentials."},
 	{"KCA022", Info, "Cluster traffic goes through a proxy",
 		"Confirm you trust this proxy. With TLS verification on it cannot read API traffic, but it sees which servers you connect to and when."},
+	{"KCA023", Medium, "Client key file is accessible by other users",
+		"Restrict the private key to its owner: chmod 600 <file>. If other users could read it, treat the key as compromised and replace the certificate."},
 }
 
 // RuleByID looks up a rule's metadata.
