@@ -3,3 +3,4 @@
 /kubectl-audit_kubeconfig
 coverage.out
 .DS_Store
+/bin/

@@ -24,3 +24,24 @@ jobs:
           make build
           set +e; ./kubeconfig-audit examples/insecure-kubeconfig.yaml; code=$?; set -e
           test "$code" -eq 1
+
+  # Runs the Windows-only tests (UNC paths, access lists) on a real Windows
+  # host. No -race: it needs cgo, which the runner's toolchain lacks by default.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -v -run "Windows|UNC|Exposure|ACL|HomeDir|NetworkPath" ./internal/kubeconfig/
+      - run: go test ./...
+      - name: Smoke test against the insecure example (must report findings)
+        shell: bash
+        run: |
+          go build -o kubeconfig-audit.exe ./cmd/kubeconfig-audit
+          set +e; ./kubeconfig-audit.exe examples/insecure-kubeconfig.yaml; code=$?; set -e
+          test "$code" -eq 1
