@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/url"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/hakanyedibela/kubeconfig-audit/internal/kubeconfig"
@@ -109,12 +108,7 @@ func checkTokenFile(file, entry string, u kubeconfig.User) []Finding {
 	if isNonExpiringJWT(strings.TrimSpace(string(u.TokenFileData))) {
 		out = append(out, newFinding("KCA009", file, entry, "token file holds a JWT without an exp claim"))
 	}
-	if runtime.GOOS != "windows" { // Windows ACLs are not reflected in the permission bits
-		if perm := u.TokenFileMode.Perm(); perm&0o077 != 0 {
-			out = append(out, newFinding("KCA019", file, entry, "token file mode is %04o; group or others can access it", perm))
-		}
-	}
-	return out
+	return append(out, checkExposure("KCA019", file, entry, "token file ", u.TokenFileExposure)...)
 }
 
 // checkClientKeyFile audits the permissions of the client-key file.
@@ -125,13 +119,7 @@ func checkClientKeyFile(file, entry string, u kubeconfig.User) []Finding {
 	if u.ClientKeyErr != nil {
 		return []Finding{newFinding("KCA017", file, entry, "client key file unreadable: %s", describeReadErr(u.ClientKeyErr))}
 	}
-	if runtime.GOOS == "windows" { // Windows ACLs are not reflected in the permission bits
-		return nil
-	}
-	if perm := u.ClientKeyMode.Perm(); perm&0o077 != 0 {
-		return []Finding{newFinding("KCA023", file, entry, "client key file mode is %04o; group or others can access it", perm)}
-	}
-	return nil
+	return checkExposure("KCA023", file, entry, "client key file ", u.ClientKeyExposure)
 }
 
 func isNonExpiringJWT(token string) bool {
@@ -191,11 +179,17 @@ func checkReferences(cfgs []*kubeconfig.Config) []Finding {
 }
 
 func checkPermissions(cfg *kubeconfig.Config) []Finding {
-	if runtime.GOOS == "windows" {
-		return nil // Windows ACLs are not reflected in the permission bits
-	}
-	if perm := cfg.Mode.Perm(); perm&0o077 != 0 {
-		return []Finding{newFinding("KCA016", cfg.Path, "file", "mode is %04o; group or others can access it", perm)}
+	return checkExposure("KCA016", cfg.Path, "file", "", cfg.Exposure)
+}
+
+// checkExposure reports a file others can access under ruleID. Permissions
+// that could not be checked are reported as KCA017, never taken as fine.
+func checkExposure(ruleID, file, entry, what string, e kubeconfig.Exposure) []Finding {
+	switch {
+	case e.Err != nil:
+		return []Finding{newFinding("KCA017", file, entry, "%spermissions could not be checked: %s", what, describeReadErr(e.Err))}
+	case e.Who != "":
+		return []Finding{newFinding(ruleID, file, entry, "%s%s", what, e.Who)}
 	}
 	return nil
 }

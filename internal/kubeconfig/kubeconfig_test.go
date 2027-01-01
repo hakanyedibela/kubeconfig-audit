@@ -70,8 +70,8 @@ func TestLoadParsesYAML(t *testing.T) {
 	if cfg.Contexts[0].Context.User != "admin" {
 		t.Fatalf("context not parsed: %+v", cfg.Contexts)
 	}
-	if cfg.Mode.Perm() != 0o600 {
-		t.Fatalf("mode = %v, want 0600", cfg.Mode.Perm())
+	if cfg.Exposure != (Exposure{}) {
+		t.Fatalf("exposure = %+v, want none for a 0600 file", cfg.Exposure)
 	}
 }
 
@@ -170,8 +170,8 @@ users:
 	if string(u.TokenFileData) != "TOKENDATA\n" || u.TokenFileErr != nil {
 		t.Fatalf("token file = %q, %v", u.TokenFileData, u.TokenFileErr)
 	}
-	if u.TokenFileMode.Perm() != 0o600 {
-		t.Fatalf("token file mode = %v", u.TokenFileMode)
+	if u.TokenFileExposure != (Exposure{}) {
+		t.Fatalf("token file exposure = %+v", u.TokenFileExposure)
 	}
 	if got := cfg.Clusters[0].Cluster.ProxyURL; got != "socks5://proxy:1080" {
 		t.Fatalf("proxy-url = %q", got)
@@ -179,11 +179,8 @@ users:
 }
 
 // The private key is only stat'ed, never opened: a key the auditor cannot
-// read (mode 0000) still yields its permission bits and no error.
+// read (mode 0000 on Unix) still has its permissions checked, without error.
 func TestClientKeyIsStatNotRead(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can read mode-0000 files")
-	}
 	dir := t.TempDir()
 	key := writeFile(t, dir, "client.key", "not read")
 	if err := os.Chmod(key, 0o000); err != nil {
@@ -196,8 +193,8 @@ func TestClientKeyIsStatNotRead(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	u := cfg.Users[0].User
-	if u.ClientKeyErr != nil || u.ClientKeyMode.Perm() != 0o000 || !u.ClientKeyMode.IsRegular() {
-		t.Fatalf("ClientKeyMode = %v, ClientKeyErr = %v", u.ClientKeyMode, u.ClientKeyErr)
+	if u.ClientKeyErr != nil || u.ClientKeyExposure != (Exposure{}) {
+		t.Fatalf("ClientKeyExposure = %+v, ClientKeyErr = %v", u.ClientKeyExposure, u.ClientKeyErr)
 	}
 }
 

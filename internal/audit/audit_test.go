@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io/fs"
 	"math/big"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -56,11 +55,11 @@ func jwt(t *testing.T, claims map[string]any) string {
 }
 
 func withUser(u kubeconfig.User) *kubeconfig.Config {
-	return &kubeconfig.Config{Path: "cfg", Mode: 0o600, Users: []kubeconfig.NamedUser{{Name: "u", User: u}}}
+	return &kubeconfig.Config{Path: "cfg", Users: []kubeconfig.NamedUser{{Name: "u", User: u}}}
 }
 
 func withCluster(c kubeconfig.Cluster) *kubeconfig.Config {
-	return &kubeconfig.Config{Path: "cfg", Mode: 0o600, Clusters: []kubeconfig.NamedCluster{{Name: "k", Cluster: c}}}
+	return &kubeconfig.Config{Path: "cfg", Clusters: []kubeconfig.NamedCluster{{Name: "k", Cluster: c}}}
 }
 
 func ruleIDs(fs []Finding) []string {
@@ -164,10 +163,10 @@ func TestTokenFileRules(t *testing.T) {
 		u    kubeconfig.User
 		want []string
 	}{
-		{"jwt with exp", kubeconfig.User{TokenFile: "t", TokenFileData: []byte(withExp + "\n"), TokenFileMode: 0o600}, nil},
-		{"opaque token", kubeconfig.User{TokenFile: "t", TokenFileData: []byte("opaque"), TokenFileMode: 0o600}, nil},
+		{"jwt with exp", kubeconfig.User{TokenFile: "t", TokenFileData: []byte(withExp + "\n")}, nil},
+		{"opaque token", kubeconfig.User{TokenFile: "t", TokenFileData: []byte("opaque")}, nil},
 		// Token files usually end with a newline; it must not hide a missing exp.
-		{"jwt without exp", kubeconfig.User{TokenFile: "t", TokenFileData: []byte(noExp + "\n"), TokenFileMode: 0o600}, []string{"KCA009"}},
+		{"jwt without exp", kubeconfig.User{TokenFile: "t", TokenFileData: []byte(noExp + "\n")}, []string{"KCA009"}},
 		{"unreadable", kubeconfig.User{TokenFile: "t", TokenFileErr: fs.ErrNotExist}, []string{"KCA017"}},
 	}
 	for _, tt := range tests {
@@ -178,10 +177,7 @@ func TestTokenFileRules(t *testing.T) {
 }
 
 func TestTokenFilePermissions(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix permission bits only")
-	}
-	u := kubeconfig.User{TokenFile: "t", TokenFileData: []byte("opaque"), TokenFileMode: 0o640}
+	u := kubeconfig.User{TokenFile: "t", TokenFileData: []byte("opaque"), TokenFileExposure: exposed}
 	assertRules(t, Run([]*kubeconfig.Config{withUser(u)}, opts()), "KCA019")
 }
 
@@ -194,17 +190,14 @@ func TestUnreadableTokenFileIsGeneric(t *testing.T) {
 }
 
 func TestClientKeyFileRules(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix permission bits only")
-	}
 	tests := []struct {
 		name string
 		u    kubeconfig.User
 		want []string
 	}{
-		{"owner only", kubeconfig.User{ClientKey: "k", ClientKeyMode: 0o600}, nil},
-		{"group readable", kubeconfig.User{ClientKey: "k", ClientKeyMode: 0o640}, []string{"KCA023"}},
-		{"world readable", kubeconfig.User{ClientKey: "k", ClientKeyMode: 0o644}, []string{"KCA023"}},
+		{"owner only", kubeconfig.User{ClientKey: "k"}, nil},
+		{"exposed", kubeconfig.User{ClientKey: "k", ClientKeyExposure: exposed}, []string{"KCA023"}},
+		{"permissions unknown", kubeconfig.User{ClientKey: "k", ClientKeyExposure: kubeconfig.Exposure{Err: fs.ErrPermission}}, []string{"KCA017"}},
 		{"missing", kubeconfig.User{ClientKey: "k", ClientKeyErr: fs.ErrNotExist}, []string{"KCA017"}},
 	}
 	for _, tt := range tests {
@@ -271,11 +264,11 @@ func TestProxyFindingsNeverContainCredentials(t *testing.T) {
 
 func TestReferencesResolveAcrossFiles(t *testing.T) {
 	a := &kubeconfig.Config{
-		Path: "a", Mode: 0o600, CurrentContext: "ctx",
+		Path: "a", CurrentContext: "ctx",
 		Contexts: []kubeconfig.NamedContext{{Name: "ctx", Context: kubeconfig.Context{Cluster: "k", User: "u"}}},
 	}
 	b := &kubeconfig.Config{
-		Path: "b", Mode: 0o600,
+		Path:     "b",
 		Clusters: []kubeconfig.NamedCluster{{Name: "k", Cluster: kubeconfig.Cluster{Server: "https://x"}}},
 		Users:    []kubeconfig.NamedUser{{Name: "u", User: kubeconfig.User{Exec: &kubeconfig.ExecConfig{Command: "x"}}}},
 	}
@@ -285,7 +278,7 @@ func TestReferencesResolveAcrossFiles(t *testing.T) {
 
 func TestDanglingReferences(t *testing.T) {
 	cfg := &kubeconfig.Config{
-		Path: "a", Mode: 0o600, CurrentContext: "gone",
+		Path: "a", CurrentContext: "gone",
 		Contexts: []kubeconfig.NamedContext{{Name: "ctx", Context: kubeconfig.Context{Cluster: "nope", User: "nobody"}}},
 	}
 	got := Run([]*kubeconfig.Config{cfg}, opts())
@@ -293,12 +286,31 @@ func TestDanglingReferences(t *testing.T) {
 }
 
 func TestFilePermissions(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("unix permission bits only")
+	cfg := &kubeconfig.Config{Path: "a", Exposure: exposed}
+	got := Run([]*kubeconfig.Config{cfg}, opts())
+	assertRules(t, got, "KCA016")
+	if got[0].Message != exposed.Who {
+		t.Fatalf("message = %q, want the loader's description %q", got[0].Message, exposed.Who)
 	}
-	cfg := &kubeconfig.Config{Path: "a", Mode: 0o644}
-	assertRules(t, Run([]*kubeconfig.Config{cfg}, opts()), "KCA016")
 }
+
+// Permissions that cannot be checked must not look fine (fail closed).
+func TestUncheckablePermissionsAreReported(t *testing.T) {
+	denied := kubeconfig.Exposure{Err: &fs.PathError{Op: "GetNamedSecurityInfo", Path: `C:\secret`, Err: fs.ErrPermission}}
+	cfg := &kubeconfig.Config{Path: "a", Exposure: denied}
+	cfg.Users = []kubeconfig.NamedUser{{Name: "u", User: kubeconfig.User{TokenFile: "t", TokenFileData: []byte("x"), TokenFileExposure: denied}}}
+	got := Run([]*kubeconfig.Config{cfg}, opts())
+	assertRules(t, got, "KCA017", "KCA017")
+	for _, f := range got {
+		if !strings.Contains(f.Message, "permissions could not be checked: permission denied") || strings.Contains(f.Message, "secret") {
+			t.Errorf("message = %q", f.Message)
+		}
+	}
+}
+
+// exposed is what the loader reports for a file others can access; the audit
+// rules are platform-independent and only pass the description on.
+var exposed = kubeconfig.Exposure{Who: "mode is 0644; group or others can access it"}
 
 func TestFindingsSortedBySeverity(t *testing.T) {
 	u := kubeconfig.User{

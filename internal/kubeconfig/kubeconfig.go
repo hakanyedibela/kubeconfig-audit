@@ -49,10 +49,27 @@ var (
 	ErrNetworkPath = errors.New("network path not followed")
 )
 
+// Exposure says who besides the owner can access a file. It is filled in by
+// the loader, from the permission bits on Unix and from the access list on
+// Windows, so the audit rules need no platform knowledge.
+type Exposure struct {
+	// Who describes the access others have, e.g. "mode is 0644; group or
+	// others can access it". Empty means only the owner (and, on Windows,
+	// SYSTEM and Administrators) can access the file.
+	Who string
+	// Err means the permissions could not be checked.
+	Err error
+}
+
+func exposureOf(path string, mode fs.FileMode) Exposure {
+	who, err := exposure(path, mode)
+	return Exposure{Who: who, Err: err}
+}
+
 // Config is one kubeconfig file as written on disk.
 type Config struct {
 	Path           string         `yaml:"-"`
-	Mode           fs.FileMode    `yaml:"-"`
+	Exposure       Exposure       `yaml:"-"`
 	CurrentContext string         `yaml:"current-context"`
 	Clusters       []NamedCluster `yaml:"clusters"`
 	Users          []NamedUser    `yaml:"users"`
@@ -106,14 +123,14 @@ type User struct {
 	// TokenFileData is the content of TokenFile. It is a secret: the auditor
 	// may inspect it but must never print it.
 	TokenFileData []byte `yaml:"-"`
-	// TokenFileMode is the TokenFile's permission bits.
-	TokenFileMode fs.FileMode `yaml:"-"`
+	// TokenFileExposure says who else can access TokenFile.
+	TokenFileExposure Exposure `yaml:"-"`
 	// TokenFileErr records why TokenFile could not be read.
 	TokenFileErr error `yaml:"-"`
 
-	// ClientKeyMode is the ClientKey file's mode. The key itself is never
-	// opened: the auditor only needs its permissions.
-	ClientKeyMode fs.FileMode `yaml:"-"`
+	// ClientKeyExposure says who else can access the ClientKey file. The key
+	// itself is never opened: the auditor only needs its permissions.
+	ClientKeyExposure Exposure `yaml:"-"`
 	// ClientKeyErr records why ClientKey could not be stat'ed.
 	ClientKeyErr error `yaml:"-"`
 }
@@ -228,7 +245,7 @@ func Load(path string) (*Config, error) {
 		return nil, sanitizeParseError(path, err)
 	}
 	cfg.Path = path
-	cfg.Mode = mode
+	cfg.Exposure = exposureOf(path, mode)
 
 	if n := len(cfg.Clusters) + len(cfg.Users) + len(cfg.Contexts); n > MaxEntries {
 		return nil, fmt.Errorf("%s: %w (%d > %d)", path, ErrTooManyEntries, n, MaxEntries)
@@ -243,10 +260,10 @@ func Load(path string) (*Config, error) {
 		u := &cfg.Users[i].User
 		u.ClientCertificatePEM, u.ClientCertificateErr = r.resolve(u.ClientCertificateData, u.ClientCertificate)
 		if u.TokenFile != "" {
-			u.TokenFileData, u.TokenFileMode, u.TokenFileErr = r.tokenFile(u.TokenFile)
+			u.TokenFileData, u.TokenFileExposure, u.TokenFileErr = r.tokenFile(u.TokenFile)
 		}
 		if u.ClientKey != "" {
-			u.ClientKeyMode, u.ClientKeyErr = r.statOnly(u.ClientKey)
+			u.ClientKeyExposure, u.ClientKeyErr = r.statOnly(u.ClientKey)
 		}
 	}
 	return cfg, nil
@@ -365,20 +382,21 @@ func (r *resolver) resolve(inlineB64, file string) ([]byte, error) {
 	return data, nil
 }
 
-// statOnly returns the mode of a referenced file without opening it, so it
+// statOnly checks who can access a referenced file without opening it, so it
 // neither reads secrets nor blocks on a FIFO.
-func (r *resolver) statOnly(file string) (fs.FileMode, error) {
+func (r *resolver) statOnly(file string) (Exposure, error) {
 	if isNetworkPath(runtime.GOOS, file) {
-		return 0, fmt.Errorf("%s: %w", file, ErrNetworkPath)
+		return Exposure{}, fmt.Errorf("%s: %w", file, ErrNetworkPath)
 	}
-	info, err := os.Stat(r.abs(file))
+	path := r.abs(file)
+	info, err := os.Stat(path)
 	if err != nil {
-		return 0, err
+		return Exposure{}, err
 	}
 	if !info.Mode().IsRegular() {
-		return 0, fmt.Errorf("%s: %w", file, ErrNotRegular)
+		return Exposure{}, fmt.Errorf("%s: %w", file, ErrNotRegular)
 	}
-	return info.Mode(), nil
+	return exposureOf(path, info.Mode()), nil
 }
 
 // isNetworkPath reports whether a path from a kubeconfig would make Windows
@@ -403,19 +421,19 @@ func (r *resolver) abs(file string) string {
 	return filepath.Join(r.dir, file)
 }
 
-// tokenFile returns a token file's content and permission bits.
-func (r *resolver) tokenFile(file string) ([]byte, fs.FileMode, error) {
+// tokenFile returns a token file's content and who else can access it.
+func (r *resolver) tokenFile(file string) ([]byte, Exposure, error) {
 	c := r.read(file)
 	if c.err != nil {
-		return nil, 0, c.err
+		return nil, Exposure{}, c.err
 	}
 	if len(c.data) > MaxTokenFileSize {
-		return nil, 0, fmt.Errorf("token file: %w (%d bytes)", ErrTooLarge, MaxTokenFileSize)
+		return nil, Exposure{}, fmt.Errorf("token file: %w (%d bytes)", ErrTooLarge, MaxTokenFileSize)
 	}
 	if err := r.spend(len(c.data)); err != nil {
-		return nil, 0, err
+		return nil, Exposure{}, err
 	}
-	return c.data, c.mode, nil
+	return c.data, exposureOf(r.abs(file), c.mode), nil
 }
 
 var lineRe = regexp.MustCompile(`line (\d+)`)
