@@ -143,7 +143,7 @@ func TestCredentialRules(t *testing.T) {
 		{"basic auth", kubeconfig.User{Username: "admin", Password: "pw"}, []string{"KCA008"}},
 		{"jwt without exp", kubeconfig.User{Token: jwt(t, map[string]any{"sub": "system:serviceaccount:x:y"})}, []string{"KCA009"}},
 		{"jwt with exp", kubeconfig.User{Token: jwt(t, map[string]any{"exp": now.Add(time.Hour).Unix()})}, []string{"KCA010"}},
-		{"opaque token", kubeconfig.User{Token: "abcdef0123456789"}, []string{"KCA010"}},
+		{"opaque token", kubeconfig.User{Token: "abcdef0123456789"}, []string{"KCA010"}}, // gitleaks:allow (dummy test fixture)
 		{"embedded key", kubeconfig.User{ClientKeyData: "a2V5"}, []string{"KCA011"}},
 		{"exec plugin", kubeconfig.User{Exec: &kubeconfig.ExecConfig{Command: "aws"}}, []string{"KCA012"}},
 		{"auth-provider", kubeconfig.User{AuthProvider: &kubeconfig.AuthProvider{Name: "oidc"}}, []string{"KCA013"}},
@@ -280,7 +280,7 @@ func TestFindingsSortedBySeverity(t *testing.T) {
 }
 
 func TestFindingsNeverContainSecrets(t *testing.T) {
-	secrets := []string{"p4ssw0rd-value", "opaque-token-value", "a2V5LWRhdGEtdmFsdWU", "env-secret-value", "arg-secret-value"}
+	secrets := []string{"p4ssw0rd-value", "opaque-token-value", "a2V5LWRhdGEtdmFsdWU", "env-secret-value", "arg-secret-value"} // gitleaks:allow (dummy test fixture)
 	u := kubeconfig.User{
 		Username:      "admin",
 		Password:      secrets[0],

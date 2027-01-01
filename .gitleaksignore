@@ -1,5 +1,3 @@
 # Unsigned dummy JWT (alg "none", no signature) in the deliberately insecure example.
+# Test fixtures use inline "gitleaks:allow" comments instead, which survive line shifts.
 examples/insecure-kubeconfig.yaml:jwt:32
-# Dummy token values used as test fixtures (incl. the secret-leak regression test).
-internal/audit/audit_test.go:generic-api-key:146
-internal/audit/audit_test.go:generic-api-key:207
