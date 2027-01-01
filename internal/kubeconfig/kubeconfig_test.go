@@ -261,7 +261,7 @@ func TestDefaultPaths(t *testing.T) {
 		name, env, home string
 		want            []string
 	}{
-		{"unset", "", "/home/a", []string{"/home/a/.kube/config"}},
+		{"unset", "", "/home/a", []string{filepath.Join("/home/a", ".kube", "config")}},
 		{"single", "/x/c1", "/home/a", []string{"/x/c1"}},
 		{"list with empties", "/x/c1" + sep + sep + "/x/c2", "/home/a", []string{"/x/c1", "/x/c2"}},
 	}
