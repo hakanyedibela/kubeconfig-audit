@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -42,6 +44,9 @@ var (
 	ErrTooManyEntries = errors.New("too many entries")
 	// ErrNotRegular is returned for directories, devices, FIFOs and sockets.
 	ErrNotRegular = errors.New("not a regular file")
+	// ErrNetworkPath is recorded for referenced UNC/device paths on Windows,
+	// which are never touched (see isNetworkPath).
+	ErrNetworkPath = errors.New("network path not followed")
 )
 
 // Config is one kubeconfig file as written on disk.
@@ -252,6 +257,9 @@ type resolver struct {
 // read returns a referenced file, resolving a relative path against the
 // kubeconfig's directory (kubectl's rule for certificates and token files).
 func (r *resolver) read(file string) cachedFile {
+	if isNetworkPath(runtime.GOOS, file) {
+		return cachedFile{err: fmt.Errorf("%s: %w", file, ErrNetworkPath)}
+	}
 	file = r.abs(file)
 	if c, ok := r.cache[file]; ok {
 		return c
@@ -310,6 +318,9 @@ func (r *resolver) resolve(inlineB64, file string) ([]byte, error) {
 // statOnly returns the mode of a referenced file without opening it, so it
 // neither reads secrets nor blocks on a FIFO.
 func (r *resolver) statOnly(file string) (fs.FileMode, error) {
+	if isNetworkPath(runtime.GOOS, file) {
+		return 0, fmt.Errorf("%s: %w", file, ErrNetworkPath)
+	}
 	info, err := os.Stat(r.abs(file))
 	if err != nil {
 		return 0, err
@@ -318,6 +329,20 @@ func (r *resolver) statOnly(file string) (fs.FileMode, error) {
 		return 0, fmt.Errorf("%s: %w", file, ErrNotRegular)
 	}
 	return info.Mode(), nil
+}
+
+// isNetworkPath reports whether a path from a kubeconfig would make Windows
+// leave the machine or the file system: UNC shares (\\host\share, also
+// spelled with forward slashes), \\?\ and \\.\ device paths, and \??\ NT
+// paths. Merely stat'ing a UNC path makes Windows connect over SMB and may send
+// the user's NTLM hash to that host, so a kubeconfig from someone else could
+// steal credentials just by being audited. Elsewhere these are ordinary paths.
+func isNetworkPath(goos, p string) bool {
+	if goos != "windows" {
+		return false
+	}
+	sep := func(i int) bool { return len(p) > i && (p[i] == '\\' || p[i] == '/') }
+	return (sep(0) && sep(1)) || strings.HasPrefix(p, `\??\`)
 }
 
 // abs resolves a referenced path like kubectl: relative to the kubeconfig.

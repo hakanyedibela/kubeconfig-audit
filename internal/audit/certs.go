@@ -105,6 +105,8 @@ func describeReadErr(err error) string {
 		return "file not found"
 	case errors.Is(err, fs.ErrPermission):
 		return "permission denied"
+	case errors.Is(err, kubeconfig.ErrNetworkPath):
+		return "network path not followed"
 	case errors.Is(err, kubeconfig.ErrNotRegular):
 		return "not a regular file"
 	case errors.Is(err, kubeconfig.ErrTooLarge):

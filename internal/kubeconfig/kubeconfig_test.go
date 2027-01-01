@@ -337,3 +337,28 @@ func TestDistinctFilesOverBudgetAreNotRead(t *testing.T) {
 		t.Fatalf("last file: err %v; want ErrReadBudget without touching the disk", c.err)
 	}
 }
+
+func TestIsNetworkPath(t *testing.T) {
+	tests := []struct {
+		goos, path string
+		want       bool
+	}{
+		{"windows", `\\attacker.example\share\ca.pem`, true},
+		{"windows", `//attacker.example/share/ca.pem`, true},
+		{"windows", `\/attacker.example/share/ca.pem`, true},
+		{"windows", `\\?\UNC\attacker.example\share\ca.pem`, true},
+		{"windows", `\\?\C:\certs\ca.pem`, true}, // refused too: the prefix can't be told apart cheaply
+		{"windows", `\\.\pipe\creds`, true},
+		{"windows", `\??\UNC\attacker.example\share\ca.pem`, true},
+		{"windows", `C:\certs\ca.pem`, false},
+		{"windows", `certs\ca.pem`, false},
+		{"windows", `\certs\ca.pem`, false},
+		{"linux", `//attacker.example/share/ca.pem`, false},
+		{"darwin", `\\attacker.example\share\ca.pem`, false},
+	}
+	for _, tt := range tests {
+		if got := isNetworkPath(tt.goos, tt.path); got != tt.want {
+			t.Errorf("isNetworkPath(%q, %q) = %v, want %v", tt.goos, tt.path, got, tt.want)
+		}
+	}
+}

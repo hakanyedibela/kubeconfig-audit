@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io/fs"
 	"math/big"
 	"runtime"
@@ -217,6 +218,14 @@ func TestUnreadableClientKeyIsGeneric(t *testing.T) {
 	u := kubeconfig.User{ClientKey: "k", ClientKeyErr: &fs.PathError{Op: "stat", Path: "/root/.kube/key", Err: fs.ErrPermission}}
 	got := Run([]*kubeconfig.Config{withUser(u)}, opts())
 	if len(got) != 1 || !strings.Contains(got[0].Message, "client key file unreadable: permission denied") || strings.Contains(got[0].Message, "/root") {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestNetworkPathMessage(t *testing.T) {
+	u := kubeconfig.User{TokenFile: `\\host\share\t`, TokenFileErr: fmt.Errorf("x: %w", kubeconfig.ErrNetworkPath)}
+	got := Run([]*kubeconfig.Config{withUser(u)}, opts())
+	if len(got) != 1 || got[0].RuleID != "KCA017" || !strings.Contains(got[0].Message, "network path not followed") {
 		t.Fatalf("got %+v", got)
 	}
 }
