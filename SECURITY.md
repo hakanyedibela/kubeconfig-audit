@@ -12,7 +12,8 @@ advisory is published once a fix is available.
 
 kubeconfig-audit promises that it
 
-1. never makes network connections,
+1. never makes network connections (on Windows this includes never touching UNC or device paths found in a
+   kubeconfig, which would make the OS connect to the host),
 2. never executes commands from a kubeconfig (exec plugins are reported, not run),
 3. never prints secret values (tokens, token file contents, passwords, proxy credentials, keys, certificate
    data, exec arguments or environment values) in any output or error message,

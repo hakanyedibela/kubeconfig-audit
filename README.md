@@ -32,13 +32,17 @@ examples/insecure-kubeconfig.yaml
 ```
 
 (Date-based findings depend on when you run it; the example's certificates were generated on 2026-12-31.
-KCA016, KCA019 and KCA023 depend on your umask: git checks files out as 0644 by default.)
+KCA016, KCA019 and KCA023 depend on your umask: git checks files out as 0644 by default. On Windows they
+depend on the folder's access list instead.)
 
 ## Security model
 
 A tool that reads your credentials has to be trustworthy itself:
 
-- **Fully offline.** No network access of any kind. It never contacts a cluster.
+- **Fully offline.** No network access of any kind. It never contacts a cluster. On Windows, certificate,
+  token and key paths in a kubeconfig that point to a network share (`\\host\share\...`) or a device are
+  never touched, not even checked for existence: that alone would make Windows connect to the host and
+  could send it your NTLM password hash. They are reported as KCA017 instead.
 - **Never executes anything.** `exec` credential plugins are reported, never run. Auditing a kubeconfig you
   received from someone else can't run their code.
 - **Never prints secrets.** Tokens (inline or from a token file), passwords, proxy credentials, keys,
@@ -50,7 +54,8 @@ A tool that reads your credentials has to be trustworthy itself:
   data read from disk and the data audited per kubeconfig are capped, as is the number of entries. Control and Unicode format characters (e.g. right-to-left overrides) are
   stripped from names in every output format, so a crafted name can't inject terminal escape sequences or
   disguise itself.
-- **Small supply chain.** One dependency (`go.yaml.in/yaml/v3`), static binaries, and release checksums
+- **Small supply chain.** Two dependencies (`go.yaml.in/yaml/v3`, and `golang.org/x/sys` for reading
+  access lists, in the Windows build only), static binaries, and release checksums
   signed with Sigstore cosign.
 
 See [SECURITY.md](SECURITY.md) to report a vulnerability.
@@ -74,18 +79,20 @@ See [SECURITY.md](SECURITY.md) to report a vulnerability.
 | KCA013 | low      | Legacy `auth-provider` (removed from kubectl) |
 | KCA014 | medium   | Context references a cluster or user that doesn't exist |
 | KCA015 | low      | `current-context` doesn't exist |
-| KCA016 | medium   | File is readable or writable by group/others |
+| KCA016 | medium   | File is readable or writable by group/others (Windows: by anyone in its access list but you, the owner, SYSTEM and Administrators) |
 | KCA017 | medium   | A referenced certificate or token file couldn't be read or parsed, so that entry wasn't audited |
 | KCA018 | low      | Server or `proxy-url` can't be used: unparseable, or a proxy scheme other than `http`, `https`, `socks5` (a malformed `http://` server URL still counts as KCA007) |
-| KCA019 | medium   | `tokenFile` is readable or writable by group/others |
+| KCA019 | medium   | `tokenFile` is readable or writable by group/others (Windows: access list, as for KCA016) |
 | KCA020 | high     | `proxy-url` contains a user name or password |
 | KCA021 | critical | `proxy-url` together with `insecure-skip-tls-verify`: the proxy operator can read and change all API traffic |
 | KCA022 | info     | `proxy-url` is set: shows which proxy sees your connections |
-| KCA023 | medium   | `client-key` file is readable or writable by group/others (the key is never opened, only its permissions checked) |
+| KCA023 | medium   | `client-key` file is readable or writable by group/others (Windows: access list, as for KCA016; the key is never opened, only its permissions checked) |
 
 Every finding comes with a remediation hint (shown in SARIF/GitHub code scanning). JWTs are only decoded to
-look for `exp`, never verified and never printed. Certificate and token file paths in a kubeconfig are resolved
-like kubectl does (relative to the kubeconfig's directory, absolute paths anywhere). A `tokenFile` itself is
+look for `exp`, never verified and never printed. On Windows, access-list "deny" entries are ignored, so a
+file can be reported that deny entries would in fact protect (over-reporting, never under-reporting), and
+groups other than well-known ones are shown as SIDs: resolving names can contact a domain controller.
+Certificate and token file paths in a kubeconfig are resolved like kubectl does (relative to the kubeconfig's directory, absolute paths anywhere). A `tokenFile` itself is
 not a finding: unlike an inline token, it is the recommended way to reference a refreshed token. A plain
 `http://` proxy is not a finding either: kubectl tunnels TLS through it, so it can't read API traffic.
 
@@ -126,7 +133,9 @@ Audits kubeconfig files offline. Without arguments it reads $KUBECONFIG or ~/.ku
     	warn about certificates expiring within this many days (default 30)
 ```
 
-Without arguments it audits what kubectl would load: every file in `$KUBECONFIG`, or `~/.kube/config`.
+Without arguments it audits what kubectl would load: every file in `$KUBECONFIG`, or `~/.kube/config`. On
+Windows, the home folder is found like kubectl finds it (`HOME`, then `HOMEDRIVE`+`HOMEPATH`, then
+`USERPROFILE`, preferring the one that holds `.kube\config`).
 Files are checked together, so a context in one file may reference a user defined in another, exactly as
 kubectl merges them.
 
