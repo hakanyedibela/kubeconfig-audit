@@ -12,20 +12,26 @@ anywhere.
 ```console
 $ kubeconfig-audit examples/insecure-kubeconfig.yaml
 examples/insecure-kubeconfig.yaml
+  CRITICAL  KCA021  cluster staging    traffic goes through proxy proxy.example.com:3128 with TLS verification disabled
   CRITICAL  KCA001  user prod-admin    client certificate "kubernetes-admin" is in group system:masters (unrevocable cluster-admin)
   HIGH      KCA006  cluster staging    insecure-skip-tls-verify is true
+  HIGH      KCA020  cluster staging    proxy URL for proxy.example.com:3128 embeds credentials
   HIGH      KCA007  cluster legacy     server 10.0.0.5:8080 uses plain HTTP
   HIGH      KCA008  user legacy-admin  basic-auth password for username "admin" is stored in the file
   HIGH      KCA009  user deploy-sa     bearer token is a JWT without an exp claim
+  HIGH      KCA009  user build-sa      token file holds a JWT without an exp claim
   MEDIUM    KCA016  file               mode is 0644; group or others can access it
   MEDIUM    KCA003  user ci-bot        client certificate expires in 11 days (2027-01-12)
+  MEDIUM    KCA019  user build-sa      token file mode is 0644; group or others can access it
   MEDIUM    KCA014  context eks        cluster "eks-prod" is not defined
+  INFO      KCA022  cluster staging    traffic goes through http proxy proxy.example.com:3128
   INFO      KCA012  user eks-user      runs "aws" (4 args, 0 env vars) to obtain credentials
 
-9 findings: 1 critical, 4 high, 3 medium, 1 info
+14 findings: 2 critical, 6 high, 4 medium, 2 info
 ```
 
-(Date-based findings depend on when you run it; the example's certificates were generated on 2026-12-31.)
+(Date-based findings depend on when you run it; the example's certificates were generated on 2026-12-31.
+KCA016 and KCA019 depend on your umask: git checks files out as 0644 by default.)
 
 ## Security model
 
@@ -132,11 +138,11 @@ kubectl merges them.
 ```console
 $ kubeconfig-audit --format json examples/insecure-kubeconfig.yaml | jq '.summary'
 {
-  "critical": 1,
-  "high": 4,
-  "info": 1,
+  "critical": 2,
+  "high": 6,
+  "info": 2,
   "low": 0,
-  "medium": 3
+  "medium": 4
 }
 ```
 
