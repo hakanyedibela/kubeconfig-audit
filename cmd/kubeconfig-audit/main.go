@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 	"time"
 
 	"github.com/hakanyedibela/kubeconfig-audit/internal/audit"
@@ -126,7 +127,7 @@ func renderer(format string) (func(io.Writer, []audit.Finding) error, error) {
 func loadConfigs(explicit []string, getenv func(string) string, stderr io.Writer) ([]*kubeconfig.Config, bool) {
 	paths, skipMissing := explicit, false
 	if len(paths) == 0 {
-		paths, skipMissing = kubeconfig.DefaultPaths(getenv("KUBECONFIG"), getenv("HOME")), true
+		paths, skipMissing = kubeconfig.DefaultPaths(getenv("KUBECONFIG"), kubeconfig.HomeDir(runtime.GOOS, getenv, os.Stat)), true
 	}
 
 	var cfgs []*kubeconfig.Config

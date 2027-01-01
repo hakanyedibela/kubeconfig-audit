@@ -3,10 +3,12 @@ package kubeconfig
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeFile(t *testing.T, dir, name, content string) string {
@@ -360,5 +362,61 @@ func TestIsNetworkPath(t *testing.T) {
 		if got := isNetworkPath(tt.goos, tt.path); got != tt.want {
 			t.Errorf("isNetworkPath(%q, %q) = %v, want %v", tt.goos, tt.path, got, tt.want)
 		}
+	}
+}
+
+// fakeFS answers stat calls for HomeDir from a fixed set of paths.
+type fakeFS map[string]fs.FileMode
+
+func (f fakeFS) stat(p string) (fs.FileInfo, error) {
+	m, ok := f[p]
+	if !ok {
+		return nil, fs.ErrNotExist
+	}
+	return fakeInfo{m}, nil
+}
+
+type fakeInfo struct{ mode fs.FileMode }
+
+func (i fakeInfo) Name() string       { return "" }
+func (i fakeInfo) Size() int64        { return 0 }
+func (i fakeInfo) Mode() fs.FileMode  { return i.mode }
+func (i fakeInfo) ModTime() time.Time { return time.Time{} }
+func (i fakeInfo) IsDir() bool        { return i.mode.IsDir() }
+func (i fakeInfo) Sys() any           { return nil }
+
+// HomeDir must pick the same directory as kubectl (client-go util/homedir).
+func TestHomeDir(t *testing.T) {
+	winEnv := map[string]string{`HOME`: `C:\h`, `HOMEDRIVE`: `D:`, `HOMEPATH`: `\hp`, `USERPROFILE`: `C:\Users\u`}
+	cfg := func(home string) string { return filepath.Join(home, ".kube", "config") }
+	dir := fs.ModeDir | 0o777
+	tests := []struct {
+		name string
+		goos string
+		env  map[string]string
+		fs   fakeFS
+		want string
+	}{
+		{"unix uses HOME", "linux", map[string]string{"HOME": "/home/a", "USERPROFILE": "/x"}, nil, "/home/a"},
+		{"windows: first with a kubeconfig, HOME first", "windows", winEnv,
+			fakeFS{cfg(`C:\h`): 0o666, cfg(`C:\Users\u`): 0o666}, `C:\h`},
+		{"windows: HOMEDRIVE+HOMEPATH before USERPROFILE", "windows", winEnv,
+			fakeFS{cfg(`D:\hp`): 0o666, cfg(`C:\Users\u`): 0o666}, `D:\hp`},
+		{"windows: USERPROFILE with a kubeconfig", "windows", winEnv,
+			fakeFS{cfg(`C:\Users\u`): 0o666, `C:\h`: dir}, `C:\Users\u`},
+		{"windows: no kubeconfig, first writable dir, USERPROFILE before HOMEDRIVE", "windows", winEnv,
+			fakeFS{`C:\Users\u`: dir, `D:\hp`: dir}, `C:\Users\u`},
+		{"windows: no writable dir, first existing", "windows", winEnv,
+			fakeFS{`D:\hp`: fs.ModeDir | 0o555}, `D:\hp`},
+		{"windows: nothing exists, first set", "windows", map[string]string{`USERPROFILE`: `C:\Users\u`}, nil, `C:\Users\u`},
+		{"windows: HOMEPATH without HOMEDRIVE is ignored", "windows", map[string]string{`HOMEPATH`: `\hp`}, nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			getenv := func(k string) string { return tt.env[k] }
+			if got := HomeDir(tt.goos, getenv, tt.fs.stat); got != tt.want {
+				t.Fatalf("HomeDir = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

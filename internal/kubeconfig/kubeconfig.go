@@ -149,6 +149,56 @@ type Context struct {
 	Namespace string `yaml:"namespace"`
 }
 
+// HomeDir returns the home directory kubectl uses (client-go util/homedir).
+// On Windows it prefers, in order, HOME, HOMEDRIVE+HOMEPATH and USERPROFILE
+// if one holds a .kube\config; else the first writable directory of HOME,
+// USERPROFILE and HOMEDRIVE+HOMEPATH; else the first that exists; else the
+// first that is set. goos, getenv and stat are parameters so every branch is
+// testable on any platform.
+func HomeDir(goos string, getenv func(string) string, stat func(string) (fs.FileInfo, error)) string {
+	if goos != "windows" {
+		return getenv("HOME")
+	}
+	home, userProfile := getenv("HOME"), getenv("USERPROFILE")
+	homeDrivePath := ""
+	if drive, path := getenv("HOMEDRIVE"), getenv("HOMEPATH"); drive != "" && path != "" {
+		homeDrivePath = drive + path
+	}
+
+	for _, p := range []string{home, homeDrivePath, userProfile} {
+		if p == "" {
+			continue
+		}
+		if _, err := stat(filepath.Join(p, ".kube", "config")); err == nil {
+			return p
+		}
+	}
+
+	firstSet, firstExisting := "", ""
+	for _, p := range []string{home, userProfile, homeDrivePath} {
+		if p == "" {
+			continue
+		}
+		if firstSet == "" {
+			firstSet = p
+		}
+		info, err := stat(p)
+		if err != nil {
+			continue
+		}
+		if firstExisting == "" {
+			firstExisting = p
+		}
+		if info.IsDir() && info.Mode().Perm()&0o200 != 0 { // owner-writable, as in client-go
+			return p
+		}
+	}
+	if firstExisting != "" {
+		return firstExisting
+	}
+	return firstSet
+}
+
 // DefaultPaths returns the files kubectl would read: the entries of the
 // KUBECONFIG list, or ~/.kube/config when it is unset.
 func DefaultPaths(kubeconfigEnv, home string) []string {
