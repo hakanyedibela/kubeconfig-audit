@@ -2,3 +2,7 @@
 # Test fixtures use inline "gitleaks:allow" comments instead, which survive line shifts.
 examples/insecure-kubeconfig.yaml:jwt:34
 examples/build-sa.token:jwt:1
+# The same dummy values in the commits that first added them (history scans).
+7aa349993da201d79afdf748ce051fe506669275:examples/insecure-kubeconfig.yaml:jwt:32
+7c6648ea1a9d70e1d7d43e911ce4af501799ccb9:internal/audit/audit_test.go:generic-api-key:146
+7c6648ea1a9d70e1d7d43e911ce4af501799ccb9:internal/audit/audit_test.go:generic-api-key:207
